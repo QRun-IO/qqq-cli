@@ -18,6 +18,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runCli, sandbox, startFakeServer, type FakeServer } from './harness.js'
+import { CLI_VERSION } from '../version.js'
 
 type J = Record<string, unknown>
 
@@ -266,7 +267,7 @@ describe('qqq print and qqq printer', () => {
     assert.deepEqual(filter.orderBys, [{ fieldName: 'id', isAscending: false }])
     assert.equal(run.values.filterDescription, 'lastName EQUALS Odd')
     // the app header and footer
-    assert.match(String(run.values.footerLeft), /^qqq \d+\.\d+\.\d+ · 127\.0\.0\.1:\d+$/)
+    assert.equal(String(run.values.footerLeft).replace(/:\d+$/, ':PORT'), `qqq ${CLI_VERSION} · 127.0.0.1:PORT`)
     assert.match(String(run.values.headerServer), /^127\.0\.0\.1:\d+$/)
     assert.equal(run.values.headerTitle, 'Person')
     assert.match(String(run.values.headerPrintedAt), /\d/)
