@@ -2,7 +2,8 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 #
 # Release on a v<CLI version> tag (docs/release-runbook.md):
-#   linux    scripts/release.mjs gate; Linux, darwin-x64 binaries (cross); draft Gitea release
+#   linux    scripts/release.mjs gate; linux-x64, linux-arm64, darwin-x64 binaries (cross); draft Gitea release
+#            (no musl builds: bun installs no OpenTUI musl native package on a glibc host)
 #   macos    native darwin-arm64 binary, built and smoke-tested on the macOS runner
 #   windows  native windows-x64 binary, built and smoke-tested on the Windows runner
 #   publish  SHA256SUMS; publish the release and check its downloads; the four npm packages to the
@@ -73,7 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64,linux-x64-musl,linux-arm64-musl,darwin-x64
+          node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64,darwin-x64
           scripts/verify-binary.sh dist/qqq-linux-x64
 
       - name: Draft Gitea release
@@ -251,7 +252,7 @@ jobs:
           mkdir -p /tmp/assets
           tr ';' '\n' <<< "$SUMS" | sed '/^$/d' | sort -k2 > /tmp/assets/SHA256SUMS
           cat /tmp/assets/SHA256SUMS
-          for want in qqq-linux-x64 qqq-linux-arm64 qqq-linux-x64-musl qqq-linux-arm64-musl qqq-darwin-x64 qqq-darwin-arm64 qqq-windows-x64.exe; do
+          for want in qqq-linux-x64 qqq-linux-arm64 qqq-darwin-x64 qqq-darwin-arm64 qqq-windows-x64.exe; do
             grep -Eq "^[0-9a-f]{64}  $want\$" /tmp/assets/SHA256SUMS || { echo "No checksum for $want"; exit 1; }
           done
           curl -fsS -o /dev/null -X POST -H "Authorization: token $TOKEN" -F "attachment=@/tmp/assets/SHA256SUMS" \
