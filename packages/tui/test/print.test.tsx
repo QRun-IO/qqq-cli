@@ -231,7 +231,7 @@ test('Ctrl+P on a record prints its record sheet; F8 says Print where there is n
   expect(String(run.values.headerServer)).toContain('fake.test')
   expect(run.values.headerUser).toBe(h.store.status.user)
   expect(String(run.values.headerPrintedAt)).toMatch(/\d/)
-  expect(String(run.values.footerLeft)).toMatch(/^qqq ui \d+\.\d+\.\d+ · .*fake\.test/)
+  expect(String(run.values.footerLeft)).toMatch(/^qqq ui \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? · .*fake\.test/)
 })
 
 test('Print what? → Screen prints the terminal as drawn; a record print carries the breadcrumb', async () => {

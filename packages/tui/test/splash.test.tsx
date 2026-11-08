@@ -108,7 +108,7 @@ test('one profile: the splash shows Query, the wordmark, the version and the boo
   const f = await waitFor(h, (x) => x.includes('Terminal client for QQQ'))
   expect(h.store.screen?.kind).toBe('splash')
   expect(f).toContain(versionLine())
-  expect(f).toMatch(/qqq \d+\.\d+\.\d+ · UI API client \d+\.\d+\.\d+/)
+  expect(f).toMatch(/qqq \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? · UI API client \d+\.\d+\.\d+/)
   expect(f).toContain('█')
   // no title bar, status line or key bar under the splash
   expect(f).not.toMatch(/10\s*Quit/)
