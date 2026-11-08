@@ -7,7 +7,7 @@
 #   macos    native darwin-arm64 binary, built and smoke-tested on the macOS runner
 #   windows  native windows-x64 binary, built and smoke-tested on the Windows runner
 #   publish  SHA256SUMS; publish the release and check its downloads; the four npm packages to the
-#            QRun-IO Gitea npm registry; for a final version the Homebrew tap and the Scoop bucket
+#            QRun-IO Gitea npm registry; for a final version pull requests to the Homebrew tap and the Scoop bucket
 name: release
 on:
   push:
@@ -296,38 +296,9 @@ jobs:
             echo "Published $name@$version ($tag): $(npm view "$name@$version" version --registry "$registry")"
           done
 
-      - name: Homebrew tap and Scoop bucket
+      - name: Homebrew tap and Scoop bucket (pull requests)
+        # Final versions: branch release/qqq-<version> and a pull request "qqq <version>" in QRun-IO/homebrew-tap
+        # and QRun-IO/scoop-bucket (PACKAGES_TOKEN); a human merges. Prereleases, or a refused push, attach
+        # qqq.rb / qqq.json to the release instead. Never fails the release.
         shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/update-packaging.mjs /tmp/assets/SHA256SUMS
-          api="$GITHUB_SERVER_URL/api/v1"
-          # Final versions only: the tap and the bucket follow the stable channel, like scripts/install.sh.
-          # Pushed when PACKAGES_TOKEN can write the repository; otherwise the filled file goes on the release.
-          can_write() {
-            curl -fsS -H "Authorization: token $PACKAGES_TOKEN" "$api/repos/$1" 2>/dev/null |
-              node -e 'try { process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).permissions.push === true)) } catch { process.stdout.write("false") }' || echo false
-          }
-          push_file() {
-            local repo=$1 src=$2 dest=$3 dir header
-            dir=$(mktemp -d)
-            header="Authorization: Basic $(printf 'ci:%s' "$PACKAGES_TOKEN" | base64 -w0)"
-            git -c http.extraHeader="$header" clone -q --depth 1 "$GITHUB_SERVER_URL/$repo.git" "$dir"
-            cp "$src" "$dir/$dest"
-            git -C "$dir" add "$dest"
-            if git -C "$dir" diff --cached --quiet; then echo "$repo already has qqq $VERSION"; return 0; fi
-            git -C "$dir" -c user.name=CI -c user.email=ci@kof22.com commit -q -m "qqq $VERSION"
-            git -C "$dir" -c http.extraHeader="$header" push -q origin HEAD:main
-            echo "Pushed qqq $VERSION to $repo"
-          }
-          for spec in "QRun-IO/homebrew-tap docs/packaging/homebrew-tap/Formula/qqq.rb Formula/qqq.rb" \
-                      "QRun-IO/scoop-bucket docs/packaging/qqq.json bucket/qqq.json"; do
-            read -r repo src dest <<< "$spec"
-            if [[ $VERSION != *-* && $(can_write "$repo") == true ]]; then
-              push_file "$repo" "$src" "$dest"
-            else
-              curl -fsS -o /dev/null -X POST -H "Authorization: token $TOKEN" -F "attachment=@$src" \
-                "$api/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$src")"
-              echo "$repo not updated (prerelease, or PACKAGES_TOKEN cannot write it): $(basename "$src") is attached to the release for a pull request"
-            fi
-          done
+        run: bash scripts/publish-packaging.sh
