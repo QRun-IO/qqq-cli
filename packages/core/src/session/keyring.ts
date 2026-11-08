@@ -110,7 +110,10 @@ export class DpapiFileStore implements SecretStore {
       + '[Console]::Write((ConvertTo-Json -InputObject $qqqResult -Compress))'
     return new Promise<string>((resolve, reject) => {
       const failed = () => reject(new Error('Windows credential protection failed; check PowerShell and your Windows profile'))
-      const child = execFile(shell, ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 15000 }, (error, stdout) => {
+      // Started from PowerShell 7, the inherited PSModulePath names PowerShell 7's modules, and Windows PowerShell 5.1
+      // then cannot load Microsoft.PowerShell.Security (ConvertTo-SecureString). Without it, each shell uses its own.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH'))
+      const child = execFile(shell, ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 15000, env }, (error, stdout) => {
         if (error) { failed(); return }
         try {
           const result: unknown = JSON.parse(stdout.trim())
