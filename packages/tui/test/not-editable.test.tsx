@@ -4,10 +4,11 @@
  */
 
 /**
- * Fields that are not editable on the record forms: shown read-only with their values, passed over
- * by the cursor, never sent; a save the server refuses puts each message by its field and keeps
- * what was typed; a child whose link to its parent is not editable is not offered; a write the
- * server refuses with 403 shows its message.
+ * Fields that are not editable on the record forms. On the edit form: shown read-only with their
+ * values, passed over by the cursor, never sent. On a form that creates a record: one that was given
+ * a value (a preset, a new child's link to its parent) is an input and is sent; the others are shown
+ * as what the server will set. A save the server refuses puts each message by its field and keeps
+ * what was typed; a write the server refuses with 403 shows its message.
  */
 
 import { afterEach, beforeAll, expect, test } from 'bun:test'
@@ -110,7 +111,7 @@ test('a save the server refuses puts each message by its field, read-only ones t
   expect(sent('PATCH', '/table/ticket/1').at(-1)).toEqual({ subject: 'Paper tray', note: 'tray 2!' })
 })
 
-test('the create form shows what the server will set, asks only for the rest, and sends only that; a preset for such a field is refused', async () => {
+test('the create form shows what the server will set, asks only for the rest, and sends only that', async () => {
   h = await startTui(120, 36)
   await command(h, 'table create ticket')
   const f = await waitFor(h, (x) => x.includes('New Ticket') && x.includes('Subject'))
@@ -123,10 +124,25 @@ test('the create form shows what the server will set, asks only for the rest, an
   await key('s', { ctrl: true })
   await waitFor(h, (x) => x.includes('created Ticket 12'))
   expect(sent('POST', '/table/ticket')).toEqual([{ subject: 'Hello' }])
-  // a value for a field the server sets is not taken into a new record
+})
+
+test('a create opened with a value for a field that is not editable has it as an input and sends it', async () => {
+  h = await startTui(120, 36)
   await command(h, 'table create ticket -s status=CLOSED')
-  await waitFor(h, (x) => x.includes('Status (status) is not editable: its value is set by the server'))
-  expect(sent('POST', '/table/ticket').length).toBe(1)
+  const f = await waitFor(h, (x) => x.includes('New Ticket') && x.includes('CLOSED'))
+  expect(f).not.toContain('is not editable')
+  // the given field takes input like any other (it is required, and marked so); the rest of what the server sets stays as rows
+  expect(editor().inputs).toEqual(['subject', 'status', 'note'])
+  expect(f).toMatch(/Status\s+\*\s+CLOSED/)
+  for (const label of ['Id', 'Pin', 'Create Date']) expect(f).toMatch(new RegExp(`${label}\\s+\\(set by the server\\)`))
+  expect(editor().current).toBe('subject')
+  await type('Hello')
+  await arrow('down')
+  expect(editor().current).toBe('status')
+  await type('!')
+  await key('s', { ctrl: true })
+  await waitFor(h, (x) => x.includes('created Ticket 12'))
+  expect(sent('POST', '/table/ticket')).toEqual([{ subject: 'Hello', status: 'CLOSED!' }])
 })
 
 test('a copy starts without the values the server sets and sends none of them', async () => {
@@ -142,20 +158,44 @@ test('a copy starts without the values the server sets and sends none of them', 
   expect(sent('POST', '/table/ticket')).toEqual([{ subject: 'Printer jam', note: 'tray 2' }])
 })
 
-test('a child whose link to its parent is not editable is not offered from the parent, and says why when asked for', async () => {
+test('a child whose link to its parent is not editable is offered from the parent, opens with the link filled in, and is sent with it', async () => {
   h = await startTui(130, 44)
   await command(h, 'table get ticket 1')
   await waitFor(h, (x) => x.includes('Ticket Note (0)'))
   const rec = h.store.screen as unknown as { groups: unknown[]; newChild(g: unknown): void; newChildRefusal(g: unknown): string | undefined; currentAssociation(): unknown; fkeys(): Record<number, string | null> }
-  const why = 'Ticket (ticketId) is not editable: its value is set by the server, so a new Ticket Note cannot be linked to this record here'
-  expect(rec.newChildRefusal(rec.groups[0])).toBe(why)
-  // with the cursor on the child list, F7 is not labelled NewChild
+  expect(rec.newChildRefusal(rec.groups[0])).toBeUndefined()
+  // with the cursor on the child list, F7 is labelled NewChild
   rec.currentAssociation = () => rec.groups[0]
-  expect(rec.fkeys()[7]).toBeNull()
+  expect(rec.fkeys()[7]).toBe('NewChild')
   rec.newChild(rec.groups[0])
-  expect(h.store.flashText?.text).toBe(why)
-  expect(h.store.screen?.kind).toBe('record')
-  expect(h.log.requests.some((r) => r.path === '/table/ticketNote' && r.method === 'POST')).toBe(false)
+  const f = await waitFor(h, (x) => x.includes('New Ticket Note') && x.includes('Text'))
+  expect(h.store.flashText?.kind).not.toBe('error')
+  expect(f).toMatch(/Ticket\s+1/)
+  expect(editor().inputs).toEqual(['ticketId', 'text'])
+  await arrow('down')
+  expect(editor().current).toBe('text')
+  await type('called back')
+  await key('s', { ctrl: true })
+  await waitFor(h, (x) => x.includes('created Ticket Note 5'))
+  expect(sent('POST', '/table/ticketNote')).toEqual([{ ticketId: 1, text: 'called back' }])
+})
+
+test('the link of an existing child is read-only on its edit form and is never sent', async () => {
+  h = await startTui(120, 36)
+  await command(h, 'table update ticketNote 5')
+  const f = await waitFor(h, (x) => x.includes('Edit Ticket Note 5') && x.includes('old'))
+  expect(f).toMatch(/Ticket\s+1\s+not editable/)
+  expect(editor().inputs).toEqual(['text'])
+  expect(editor().current).toBe('text')
+  // no key changes the link, even with the cursor put on it
+  editor().index = editor().names.indexOf('ticketId')
+  await type('9')
+  expect(editor().session.values.ticketId).toBe(1)
+  editor().index = editor().names.indexOf('text')
+  await type('er')
+  await key('s', { ctrl: true })
+  await waitFor(h, (x) => x.includes('saved Ticket Note 5'))
+  expect(sent('PATCH', '/table/ticketNote/5')).toEqual([{ text: 'older' }])
 })
 
 test('a 403 the server answers a write with is shown as its message; a delete the table does not take is not sent', async () => {

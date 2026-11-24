@@ -5,7 +5,7 @@
 
 import { pickRow } from '../mouse/keys'
 import { Zone } from '../mouse/zone'
-import { FormInputError, FormSession, MASK, ResultCursor, copyRecordValues, dateTimesToUtc, formatSize, helpEntryText, notEditableMessage, selectHelpContent, defaultTimeZone, isInstant, isMissingValue, utcToLocalInput, validateValue, type FieldMeta, type FieldValues } from '@qrun-io/qqq-core'
+import { FormInputError, FormSession, MASK, ResultCursor, copyRecordValues, dateTimesToUtc, formatSize, helpEntryText, selectHelpContent, defaultTimeZone, isInstant, isMissingValue, utcToLocalInput, validateValue, type FieldMeta, type FieldValues } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
@@ -73,7 +73,9 @@ export const SET_BY_SERVER = '(set by the server)'
  * the field that had focus when each key was read. Used by table forms and process steps.
  *
  * A field that is not editable is a row like any other, with its value and no editor: the cursor
- * passes over it, no key changes it, and it is never part of what the form sends.
+ * passes over it, no key changes it, and it is never part of what the form sends. The one exception
+ * is the session's (a form that makes a new record): such a field that was given a value, by a
+ * preset or as a new child's link to its parent, is an input there and is sent.
  */
 /** A primary key the server makes (a number, or not editable): not asked on create; a text key is typed in. */
 function generatedKey(f: { type?: string; isEditable?: boolean | null } | undefined): boolean {
@@ -479,7 +481,7 @@ export class FormScreen implements Screen {
       this.originals = { ...initial }
       for (const f of Object.values(meta.fields)) if (f.type === 'DATE_TIME' && isInstant(initial[f.name])) initial[f.name] = utcToLocalInput(String(initial[f.name]), defaultTimeZone())
       const fields = Object.values(meta.fields) as FieldMeta[]
-      const session = new FormSession({ baseUrl: client.server, fetch: client.fetch, scope: { table: this.tableName }, fields, initialValues: initial, tableMeta: meta as never, exclude: this.options.mode === 'edit' || !generatedKey(meta.fields[meta.primaryKeyField]) ? [] : [meta.primaryKeyField] })
+      const session = new FormSession({ baseUrl: client.server, fetch: client.fetch, scope: { table: this.tableName }, fields, initialValues: initial, tableMeta: meta as never, exclude: this.options.mode === 'edit' || !generatedKey(meta.fields[meta.primaryKeyField]) ? [] : [meta.primaryKeyField], creating: this.options.mode !== 'edit' })
       for (const [k, v] of Object.entries(display)) if (session.hasChoices(k) && !isMissingValue(initial[k])) session.displayValues[k] = v
       // labels for prefilled possible values (create child: the parent's id)
       for (const [k, v] of Object.entries(this.options.initial ?? {})) {
@@ -492,12 +494,8 @@ export class FormScreen implements Screen {
         }
       }
       await session.load()
-      // a new record is not given a value for a field the server sets (a preset from a parent, a `-s` value): said here, nothing is sent
-      if (this.options.mode === 'create') {
-        const refused = Object.entries(this.options.initial ?? {}).filter(([k, v]) => !isMissingValue(v) && session.fields[k]?.isEditable === false).map(([k]) => notEditableMessage(session.fields[k]!))
-        if (refused.length) throw new FormInputError(refused.join('; '))
-      }
       // every field the table shows, in section order: the ones that are not editable are read-only rows among the inputs
+      // (on a new record, one that was given a value, by a preset or as the link to its parent, is an input: the session's rule)
       const shown = new Set(session.order.filter((n) => !session.fields[n]?.isHidden))
       const order: string[] = []
       for (const s of orderedSections(meta)) for (const n of s.fieldNames ?? []) if (shown.has(n) && !order.includes(n)) order.push(n)

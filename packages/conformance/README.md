@@ -56,13 +56,13 @@ Responses are validated with [Ajv](https://ajv.js.org) against the schemas of th
 serves. Checks that do not apply (an older server, a missing feature) are reported as SKIP with the
 reason, not as failures.
 
-Not checked, because it cannot be read: whether the server refuses a save that sets a field its metadata
-says is not editable (400, with `fieldErrors` naming the field), and a write of a table without the
+Not checked, because it cannot be read: whether the server refuses a change to a record that sets a field its
+metadata says is not editable (400, with `fieldErrors` naming the field), and a write of a table without the
 capability for it (403). The document and the version do not say whether a server has these rules, so
 the only evidence is the answer to a write, and on a server without them that write goes through. Such a
 check needs a table the suite may write (a fixture the server declares for it, or one named with an
 explicit opt-in), on an application that can be thrown away: a record with a field that is not editable
-(a changed value answered 400 naming the field, the stored value accepted, a value on create answered 400)
+(a changed value answered 400 naming the field, the stored value accepted, a value on create accepted)
 and a table without `TABLE_INSERT`, `TABLE_UPDATE` or `TABLE_DELETE` (each write answered 403, the rows
 unchanged).
 
