@@ -12,7 +12,7 @@
  */
 
 import { applyAdjustment, fieldAdjusterIdentifier, hasTableOnLoadAdjuster, runFormAdjuster, type FormAdjusterOutput } from './adjuster.js'
-import { applyBehaviors, dependentsOf, dependencyValues, getDependencies, isContingentlyDisabled, isMissingValue, missingDependencies, validateValues, type FieldMeta, type FieldValues, type PossibleValue } from './fields.js'
+import { applyBehaviors, dependentsOf, dependencyValues, getDependencies, isContingentlyDisabled, isMissingValue, missingDependencies, notEditableMessage, validateValues, type FieldMeta, type FieldValues, type PossibleValue } from './fields.js'
 import { defaultTimeZone, isInstant, localToUtc, utcToLocal } from './datetime.js'
 import { resolvePossibleValue, searchPossibleValues, type FormScope } from './possible-values.js'
 
@@ -93,6 +93,14 @@ export class FormSession {
   }
 
   /**
+   * Whether a field is shown with its value but takes no input and is never submitted: the field is
+   * not editable, or it is one this form does not ask for (the generated primary key on create).
+   */
+  isReadOnly(name: string): boolean {
+    return this.fields[name]?.isEditable === false || this.exclude.has(name)
+  }
+
+  /**
    * The order to set or ask for fields so that a dependency always comes before the fields that
    * depend on it (form order otherwise). Cycles fall back to form order.
    */
@@ -169,7 +177,7 @@ export class FormSession {
   async set(name: string, input: unknown): Promise<ChangeResult> {
     const field = this.fields[name]
     if (!field) throw new FormInputError(`No field "${name}"`)
-    if (field.isEditable === false) throw new FormInputError(`${field.label} is not editable`)
+    if (field.isEditable === false) throw new FormInputError(notEditableMessage(field))
     if (isContingentlyDisabled(field, this.values)) throw new FormInputError(`${field.label}: ${this.state(name).disabledBecause}`)
     let value: unknown = input
     if (typeof input === 'string') value = applyBehaviors(field, input)
@@ -192,7 +200,8 @@ export class FormSession {
     const cleared: string[] = []
     if (String(before ?? '') !== String(this.values[name] ?? '')) {
       for (const dependent of dependentsOf(name, Object.values(this.fields))) {
-        if (!isMissingValue(this.values[dependent.name])) {
+        // a dependent that is not editable keeps its value: the server sets it, and a clear would be sent as a change
+        if (dependent.isEditable !== false && !isMissingValue(this.values[dependent.name])) {
           this.values[dependent.name] = null
           delete this.displayValues[dependent.name]
           cleared.push(dependent.name)
@@ -246,7 +255,7 @@ export class FormSession {
   private clearTransitive(name: string): string[] {
     const cleared: string[] = []
     for (const dependent of dependentsOf(name, Object.values(this.fields))) {
-      if (!isMissingValue(this.values[dependent.name])) {
+      if (dependent.isEditable !== false && !isMissingValue(this.values[dependent.name])) {
         this.values[dependent.name] = null
         delete this.displayValues[dependent.name]
         cleared.push(dependent.name, ...this.clearTransitive(dependent.name))

@@ -5,7 +5,7 @@
 
 import { pickRow } from '../mouse/keys'
 import { Zone } from '../mouse/zone'
-import { FormInputError, FormSession, ResultCursor, copyRecordValues, dateTimesToUtc, formatSize, helpEntryText, selectHelpContent, defaultTimeZone, isInstant, isMissingValue, utcToLocalInput, validateValue, type FieldMeta, type FieldValues } from '@qrun-io/qqq-core'
+import { FormInputError, FormSession, MASK, ResultCursor, copyRecordValues, dateTimesToUtc, formatSize, helpEntryText, notEditableMessage, selectHelpContent, defaultTimeZone, isInstant, isMissingValue, utcToLocalInput, validateValue, type FieldMeta, type FieldValues } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
@@ -63,11 +63,17 @@ function textOf(value: unknown): string {
   return value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
+/** What a read-only row shows in place of a value it does not have yet (a new record's key, its dates). */
+export const SET_BY_SERVER = '(set by the server)'
+
 /**
  * A form over a kernel FormSession: one editor per field type, a possible-value picker that narrows
  * for contingent fields, local validation shown by the field, server fieldErrors mapped back to
  * fields. Keys are read from the object's state (no React closures), so a burst of keys lands in
  * the field that had focus when each key was read. Used by table forms and process steps.
+ *
+ * A field that is not editable is a row like any other, with its value and no editor: the cursor
+ * passes over it, no key changes it, and it is never part of what the form sends.
  */
 /** A primary key the server makes (a number, or not editable): not asked on create; a text key is typed in. */
 function generatedKey(f: { type?: string; isEditable?: boolean | null } | undefined): boolean {
@@ -92,6 +98,8 @@ export class FormEditor {
       const f = session.fields[name]
       if (f && TEXT_TYPES.has(f.type) && !session.hasChoices(name) && !isFileField(f)) this.editors.set(name, dateEditorFor(store, f, session.values[name]) ?? new LineEditor(textOf(session.values[name]), { masked: f.type === 'PASSWORD' }))
     }
+    // the cursor starts on the first field that takes input
+    this.index = Math.max(0, this.names.findIndex((n) => !this.isReadOnly(n)))
   }
 
   get names(): string[] {
@@ -102,8 +110,23 @@ export class FormEditor {
     return this.names[this.index]
   }
 
+  /** A field shown with its value that takes no input and is never sent: not editable, or marked read-only by the owner. */
+  isReadOnly(name: string): boolean {
+    return Boolean(this.options.readOnly?.includes(name)) || this.session.isReadOnly(name)
+  }
+
+  /** The fields whose values the person can change. */
+  get inputs(): string[] {
+    return this.names.filter((n) => !this.isReadOnly(n))
+  }
+
+  /** The files chosen for fields that take input (what a save sends as parts). */
+  get sendableFiles(): Map<string, { name: string; bytes: Uint8Array; path: string }> {
+    return new Map([...this.files].filter(([n]) => !this.isReadOnly(n)))
+  }
+
   dirty(): boolean {
-    return this.files.size > 0 || this.names.some((n) => textOf(this.valueFor(n)) !== textOf(this.initial[n]))
+    return this.sendableFiles.size > 0 || this.inputs.some((n) => textOf(this.valueFor(n)) !== textOf(this.initial[n]))
   }
 
   /** Chooses a file for a file field through the file navigator. */
@@ -132,7 +155,7 @@ export class FormEditor {
 
   /** Writes a text editor's value into the session (behaviors, adjusters, local check). */
   async commit(name: string | undefined): Promise<void> {
-    if (!name) return
+    if (!name || this.isReadOnly(name)) return
     const ed = this.editors.get(name)
     if (!ed) return
     const f = this.session.fields[name]!
@@ -163,13 +186,25 @@ export class FormEditor {
   move(delta: number): void {
     const from = this.current
     // a date that does not read keeps the focus, with the reason beside it
-    const problem = from ? dateProblem(this.editors.get(from)) : undefined
+    const problem = from && !this.isReadOnly(from) ? dateProblem(this.editors.get(from)) : undefined
     if (problem) {
       this.session.errors[from!] = problem
       return
     }
     void this.commit(from).then(() => this.store.bump())
-    this.index = Math.max(0, Math.min(this.names.length - 1, this.index + delta))
+    this.index = this.landing(Math.max(0, Math.min(this.names.length - 1, this.index + delta)), delta < 0 ? -1 : 1)
+  }
+
+  /**
+   * The row the cursor rests on when it is sent to `target`: that row when it takes input, else the
+   * next one that does in the direction of travel, else the nearest one behind it; read-only rows
+   * are passed over (they stay on the screen). Without any row that takes input the cursor stays.
+   */
+  private landing(target: number, direction: 1 | -1): number {
+    const names = this.names
+    for (let i = target; i >= 0 && i < names.length; i += direction) if (!this.isReadOnly(names[i]!)) return i
+    for (let i = target - direction; i >= 0 && i < names.length; i -= direction) if (!this.isReadOnly(names[i]!)) return i
+    return this.index
   }
 
   /** Commits everything and validates; returns the problems (empty when the form can be sent). */
@@ -180,12 +215,18 @@ export class FormEditor {
     return problems
   }
 
-  /** Maps a server validation error onto fields. */
+  /**
+   * Maps a server refusal onto fields: each message the server gives for a field is put by that
+   * field (also a read-only one: the cursor goes there so the row is on the screen), and what the
+   * person typed stays as it is.
+   */
   absorbServerError(error: unknown): void {
     if (error instanceof UiApiError && error.fieldErrors.length) {
       for (const fe of error.fieldErrors) if (fe.field && this.session.fields[fe.field]) this.session.errors[fe.field] = fe.message
       this.formError = error.message
-      const first = this.names.findIndex((n) => this.session.errors[n])
+      const names = this.names
+      const input = names.findIndex((n) => this.session.errors[n] && !this.isReadOnly(n))
+      const first = input >= 0 ? input : names.findIndex((n) => this.session.errors[n])
       if (first >= 0) this.index = first
     } else {
       this.formError = errorText(error)
@@ -245,14 +286,14 @@ export class FormEditor {
   /** Keys the form takes before the global ones: F2 on a date field opens its calendar. */
   claimsKey(key: Key): boolean {
     const name = this.current
-    return Boolean(name && opensPicker(key) && this.editors.get(name) instanceof DateEditor && !this.options.readOnly?.includes(name) && this.session.fields[name]?.isEditable !== false && !this.session.state(name).disabledBecause)
+    return Boolean(name && opensPicker(key) && this.editors.get(name) instanceof DateEditor && !this.isReadOnly(name) && !this.session.state(name).disabledBecause)
   }
 
   onKey(key: Key): boolean {
     const name = this.current
     if (!name) return false
     const f = this.session.fields[name]!
-    const readOnly = this.options.readOnly?.includes(name) || f.isEditable === false
+    const readOnly = this.isReadOnly(name)
     if (key.name === 'tab') {
       this.move(key.shift ? -1 : 1)
       return true
@@ -264,7 +305,7 @@ export class FormEditor {
       case 'pageup': this.move(-8); return true
       default: break
     }
-    if (key.ctrl && key.name === 't' && this.options.bulkEdit) {
+    if (key.ctrl && key.name === 't' && this.options.bulkEdit && !readOnly) {
       if (this.enabled.has(name)) this.enabled.delete(name)
       else this.enabled.add(name)
       return true
@@ -344,32 +385,42 @@ export class FormEditor {
     const rows = Math.max(1, height - (this.formError ? 1 : 0))
     if (this.index < this.top) this.top = this.index
     if (this.index >= this.top + rows) this.top = this.index - rows + 1
+    // read-only rows before the first input and after the last are passed over by the cursor: they come into view with it
+    const inputAt = names.map((n, i) => (this.isReadOnly(n) ? -1 : i)).filter((i) => i >= 0)
+    if (inputAt.length && this.index === inputAt[0] && this.index < rows) this.top = 0
+    else if (inputAt.length && this.index === inputAt[inputAt.length - 1] && names.length - this.index <= rows) this.top = Math.max(this.top, names.length - rows, 0)
     const lines = names.slice(this.top, this.top + rows).map((name, i) => {
       const f = this.session.fields[name]!
       const idx = this.top + i
       const sel = idx === this.index && focused
       const state = this.session.state(name)
       const error = this.session.errors[name]
-      const required = f.isRequired || f.validation?.required ? '*' : ' '
-      const disabled = Boolean(state.disabledBecause) || f.isEditable === false || this.options.readOnly?.includes(name)
+      const readOnly = this.isReadOnly(name)
+      const required = !readOnly && (f.isRequired || f.validation?.required) ? '*' : ' '
+      const disabled = Boolean(state.disabledBecause) || readOnly
       const bulk = this.options.bulkEdit ? (this.enabled.has(name) ? g.check : g.uncheck) + ' ' : ''
       const ed = this.editors.get(name)
+      const missing = isMissingValue(this.session.values[name])
       let editor: React.ReactNode
       if (ed instanceof DateEditor && !disabled) editor = <DateFieldLine editor={ed} width={editorWidth} focused={sel} />
       else if (ed && !disabled) editor = <EditorLine editor={ed} width={editorWidth} focused={sel} />
       else {
         let shown: string
-        if (isFileField(f)) shown = this.files.get(name) ? `${this.files.get(name)!.name} (${formatSize(this.files.get(name)!.bytes.length)})` : isMissingValue(this.session.values[name]) ? '(choose a file…)' : '(stored file; Enter replaces)'
+        // a read-only field is its value, in the place an input would be; without one yet, that the server sets it
+        if (readOnly && missing) shown = SET_BY_SERVER
+        // as the record view shows it: a password never, a REVEAL value behind its mask
+        else if (readOnly && (f.type === 'PASSWORD' || f.adornments?.some((a) => a.type === 'REVEAL'))) shown = MASK
+        else if (isFileField(f)) shown = this.files.get(name) ? `${this.files.get(name)!.name} (${formatSize(this.files.get(name)!.bytes.length)})` : missing ? '(choose a file…)' : readOnly ? '(stored file)' : '(stored file; Enter replaces)'
         else if (f.type === 'BOOLEAN') shown = this.session.values[name] === true ? `${g.check} yes` : this.session.values[name] === false ? `${g.uncheck} no` : `${g.uncheck} (not set)`
-        else if (this.session.hasChoices(name)) shown = isMissingValue(this.session.values[name]) ? (state.disabledBecause ? '' : '(choose…)') : `${this.session.displayValues[name] ?? textOf(this.session.values[name])}`
+        else if (this.session.hasChoices(name)) shown = missing ? (state.disabledBecause ? '' : '(choose…)') : `${this.session.displayValues[name] ?? textOf(this.session.values[name])}`
         else shown = ed ? ed.value : textOf(this.session.values[name])
         const pickGlyph = (this.session.hasChoices(name) || isFileField(f)) && !disabled ? ' ▾' : ''
         editor = <text flexShrink={0} wrapMode="none" fg={disabled ? t.dim : sel ? t.selFg : t.inputFg} bg={disabled ? undefined : sel ? t.selBg : t.inputBg}>{pad(trunc(shown, editorWidth - pickGlyph.length) + pickGlyph, editorWidth)}</text>
       }
       const fieldHelp = idx === this.index ? helpEntryText(selectHelpContent(f.helpContents, ['INSERT_SCREEN', 'EDIT_SCREEN', 'WRITE_SCREENS', 'ALL_SCREENS'])) : ''
-      const msg = error ? `! ${error}` : state.disabledBecause ? state.disabledBecause : fieldHelp ? fieldHelp : idx === this.index ? (isFileField(f) ? 'Enter chooses a file · Backspace clears' : this.session.hasChoices(name) ? 'Enter or type to choose · Backspace clears' : ed instanceof DateEditor ? dateFieldHelp(ed) : hintFor(f)) : ''
+      const msg = error ? `! ${error}` : readOnly ? (missing ? '' : 'not editable') : state.disabledBecause ? state.disabledBecause : fieldHelp ? fieldHelp : idx === this.index ? (isFileField(f) ? 'Enter chooses a file · Backspace clears' : this.session.hasChoices(name) ? 'Enter or type to choose · Backspace clears' : ed instanceof DateEditor ? dateFieldHelp(ed) : hintFor(f)) : ''
       return (
-        <Zone key={name} {...pickRow(() => { if (idx !== this.index) this.move(idx - this.index) }, this.session.hasChoices(name) || isFileField(f) || f.type === 'BOOLEAN' ? () => this.onKey({ name: 'space', sequence: ' ' }) : undefined)}>
+        <Zone key={name} {...pickRow(() => { if (!readOnly && idx !== this.index) this.move(idx - this.index) }, !readOnly && (this.session.hasChoices(name) || isFileField(f) || f.type === 'BOOLEAN') ? () => this.onKey({ name: 'space', sequence: ' ' }) : undefined)}>
         <box flexDirection="row" height={1}>
           <text flexShrink={0} wrapMode="none" fg={sel ? t.acc2 : disabled ? t.dim : t.fg}>{`${sel ? g.pointer : ' '}${bulk}${pad(f.label, labelWidth - 1)}${required} `}</text>
           {editor}
@@ -441,10 +492,16 @@ export class FormScreen implements Screen {
         }
       }
       await session.load()
-      const editable = new Set(session.editable.map((f) => f.name))
+      // a new record is not given a value for a field the server sets (a preset from a parent, a `-s` value): said here, nothing is sent
+      if (this.options.mode === 'create') {
+        const refused = Object.entries(this.options.initial ?? {}).filter(([k, v]) => !isMissingValue(v) && session.fields[k]?.isEditable === false).map(([k]) => notEditableMessage(session.fields[k]!))
+        if (refused.length) throw new FormInputError(refused.join('; '))
+      }
+      // every field the table shows, in section order: the ones that are not editable are read-only rows among the inputs
+      const shown = new Set(session.order.filter((n) => !session.fields[n]?.isHidden))
       const order: string[] = []
-      for (const s of orderedSections(meta)) for (const n of s.fieldNames ?? []) if (editable.has(n) && !order.includes(n)) order.push(n)
-      for (const n of session.order) if (editable.has(n) && !order.includes(n)) order.push(n)
+      for (const s of orderedSections(meta)) for (const n of s.fieldNames ?? []) if (shown.has(n) && !order.includes(n)) order.push(n)
+      for (const n of session.order) if (shown.has(n) && !order.includes(n)) order.push(n)
       this.editor = new FormEditor(this.store, session, order)
     } catch (e) {
       this.error = errorText(e)
@@ -504,23 +561,25 @@ export class FormScreen implements Screen {
         return
       }
       try {
+        // only fields that take input are sent: a read-only row never is, whatever its value became
+        const files = editor.sendableFiles
         if (this.options.mode === 'edit') {
-          const changed = editor.names.filter((n) => editor.files.has(n) || textOf(editor.session.values[n]) !== textOf(editor.initial[n]))
+          const changed = editor.inputs.filter((n) => files.has(n) || textOf(editor.session.values[n]) !== textOf(editor.initial[n]))
           if (!changed.length) {
             this.store.flash('nothing changed')
             this.store.back()
             return
           }
           const values = dateTimesToUtc(Object.values(editor.session.fields), Object.fromEntries(changed.map((n) => [n, editor.session.values[n] ?? null])), { originals: this.originals })
-          if (editor.files.size) await client.call('updateRecord', { path: { tableName: this.tableName, primaryKey: String(this.options.primaryKey) }, form: multipartRecord(values, editor.files) })
+          if (files.size) await client.call('updateRecord', { path: { tableName: this.tableName, primaryKey: String(this.options.primaryKey) }, form: multipartRecord(values, files) })
           else await client.update(this.tableName, this.options.primaryKey, values)
           history.record(this.store, changeEvent(this.store, 'Edited', this.tableName, String(this.options.primaryKey), changed))
           this.store.flash(`saved ${meta.label} ${this.options.primaryKey}`)
           this.store.back()
         } else {
           const values = dateTimesToUtc(Object.values(editor.session.fields), editor.session.submission())
-          const record = editor.files.size
-            ? ((await client.data<Record<string, unknown>>('insertRecord', { path: { tableName: this.tableName }, form: multipartRecord(values, editor.files) })).record ?? {}) as { values?: Record<string, unknown> }
+          const record = files.size
+            ? ((await client.data<Record<string, unknown>>('insertRecord', { path: { tableName: this.tableName }, form: multipartRecord(values, files) })).record ?? {}) as { values?: Record<string, unknown> }
             : await client.insert(this.tableName, values)
           const pk = record.values?.[meta.primaryKeyField]
           history.record(this.store, changeEvent(this.store, 'Created', this.tableName, pk === undefined || pk === null ? undefined : String(pk)))

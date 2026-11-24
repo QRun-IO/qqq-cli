@@ -12,7 +12,7 @@ type J = Record<string, unknown>
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
 
 export const savedReportMeta = {
-  name: 'savedReport', label: 'Saved Report', primaryKeyField: 'id', capabilities: ['TABLE_QUERY', 'TABLE_GET'], editPermission: true,
+  name: 'savedReport', label: 'Saved Report', primaryKeyField: 'id', capabilities: ['TABLE_QUERY', 'TABLE_GET', 'TABLE_UPDATE'], editPermission: true,
   shareableTableMetaData: { audiencePossibleValueSourceName: 'shareAudience', thisTableOwnerIdFieldName: 'userId' },
   fields: { id: { name: 'id', label: 'Id', type: 'INTEGER' }, label: { name: 'label', label: 'Label', type: 'STRING' }, userId: { name: 'userId', label: 'Owner', type: 'STRING' }, tableName: { name: 'tableName', label: 'Table', type: 'STRING' }, cron: { name: 'cron', label: 'Schedule', type: 'STRING' }, tz: { name: 'tz', label: 'Zone', type: 'STRING' } },
   sections: [

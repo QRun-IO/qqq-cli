@@ -233,7 +233,8 @@ export function describeError(error: unknown, trace = false): { code: number; te
     const missing = missingQBitMessage(error)
     if (missing) return { code: EXIT.unexpected, text: `Error: ${missing}` }
     const lines = [`Error: ${error.message} (${error.code}, HTTP ${error.status}${error.traceId ? `, trace ${error.traceId}` : ''})`]
-    for (const fieldError of error.fieldErrors) lines.push(`  ${fieldError.field}: ${fieldError.message}`)
+    // what the server says about particular fields (a refused save names them), each with its field
+    for (const fieldError of error.fieldErrors) lines.push(fieldError?.field ? `  ${fieldError.field}: ${fieldError.message}` : `  ${String(fieldError?.message ?? '')}`)
     if (error.code === 'UNAUTHENTICATED') lines.push('Sign in again with `qqq login`.')
     const code = error.code === 'UNAUTHENTICATED' || error.code === 'PERMISSION_DENIED' ? EXIT.auth
       : error.code === 'RATE_LIMITED' ? EXIT.transient

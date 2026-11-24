@@ -177,3 +177,19 @@ export function validateValues(fields: Iterable<FieldMeta>, values: FieldValues,
   }
   return problems
 }
+
+/**
+ * What a client says when a person gives a value for a field that is not editable: the field by
+ * its label and name, and that the server sets it. One wording for `--set`, `--input-json`,
+ * `--upload`, `--editor`, bulk edit and the forms.
+ */
+export function notEditableMessage(field: { name?: unknown; label?: unknown }): string {
+  const name = String(field.name ?? '')
+  const label = String(field.label ?? name)
+  return `${label}${name && name !== label ? ` (${name})` : ''} is not editable: its value is set by the server`
+}
+
+/** The fields of a table a person may give a value for: editable and not hidden. */
+export function editableFieldNames(fields: Record<string, { isEditable?: boolean | null; isHidden?: boolean } | undefined> | undefined): string[] {
+  return Object.entries(fields ?? {}).filter(([, f]) => f && f.isEditable !== false && !f.isHidden).map(([name]) => name)
+}

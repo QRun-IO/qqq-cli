@@ -115,6 +115,7 @@ qqq table get pet 3
 qqq table create pet --generate-input-skeleton
 qqq table create pet --set name=Pixel --set personId=2 --set speciesId=2
 qqq table update pet 7 --set name=Pixel2
+qqq table update pet 7 --set id=8             # exit 2: Id (id) is not editable: its value is set by the server
 qqq table delete pet 7            # asks; --yes skips
 qqq table export person --format xlsx --out people.xlsx
 qqq table export person -w "id <= 5" --order -id --fields id,firstName,email --format tsv -o -   # -o/--out: stdout; format also from --out

@@ -134,7 +134,7 @@ Keys on one screen:
 | Record | `l` open the row under the cursor, `Z` share (shareable tables), `t` tags, `A` audits, `D` developer, `c` copy; with the collaboration extension `C` comments, `P` attachments, `K` tasks, `T` timeline, `W` follow / stop following |
 | Comments, attachments, tasks | `n` adds (a comment, an upload from the file navigator, a task); Enter replies, downloads (file navigator) or deletes, marks a task done or open |
 | `:` output | `J` switches an extension operation's JSON between rows and sub-tables and the raw JSON |
-| Form | Tab and ↑↓ move, Enter or typing opens a picker, Ctrl+S save, Esc asks before dropping changes |
+| Form | Tab and ↑↓ move, Enter or typing opens a picker, Ctrl+S save, Esc asks before dropping changes. Fields that are not editable are rows with their values ("(set by the server)" on a new record): the cursor passes over them and they are never sent |
 | Process | Ctrl+S continue, F4 back (when the step allows), Esc cancel, `w` save the step's file, `n` `p` page the records |
 | Bulk wizard | Space switch a field on (bulk edit), Enter choose, `h` header row, `l` layout, `k` key fields, `P` saved profiles, `v` validate, Ctrl+S next, F4 back |
 | Widget | Enter on its heading: reload, dropdowns, export CSV, run, versions, setup editors |
@@ -316,7 +316,7 @@ tables, steppers, then sections with record counts), table grid (server paging, 
 width, horizontal scroll, selection with Space and a bulk bar, export, go to by key), record view (sections
 by tier, links, child lists, next and previous through the list it came from), create/edit/copy forms
 (editors per type, a picker that narrows for contingent fields, local and server validation by field,
-DATE_TIME in the local zone), the process wizard (each step's form, validation review, progress with N/M
+fields that are not editable shown read-only with their values, DATE_TIME in the local zone), the process wizard (each step's form, validation review, progress with N/M
 and elapsed, summary, cancel; ad hoc widget inputs and buttons), and the output pane of `:` commands run
 through the CLI in-process.
 

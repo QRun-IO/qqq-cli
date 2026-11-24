@@ -37,6 +37,10 @@ test('exit codes follow the error code', () => {
   assert.equal(describeError(new UiApiError(401, { code: 'UNAUTHENTICATED', message: 'x' })).code, EXIT.auth)
   assert.equal(describeError(new UiApiError(404, { code: 'NOT_FOUND', message: 'x' })).code, EXIT.notFound)
   assert.equal(describeError(new UiApiError(400, { code: 'BAD_REQUEST', message: 'x', fieldErrors: [{ field: 'email', message: 'bad' }] })).text, 'Error: x (BAD_REQUEST, HTTP 400)\n  email: bad')
+  // every field the server names, each with its message; a message without a field is still printed
+  assert.equal(describeError(new UiApiError(400, { code: 'BAD_REQUEST', message: 'x', fieldErrors: [{ field: 'status', message: 'Status cannot be changed.' }, { message: 'no field' }] })).text, 'Error: x (BAD_REQUEST, HTTP 400)\n  status: Status cannot be changed.\n  no field')
+  assert.equal(describeError(new UiApiError(400, { code: 'BAD_REQUEST', message: 'x', fieldErrors: [{ field: 'status', message: 'Status cannot be changed.' }] })).code, EXIT.validation)
+  assert.equal(describeError(new UiApiError(403, { code: 'PERMISSION_DENIED', message: 'Records of Ledger cannot be changed.' })).text, 'Error: Records of Ledger cannot be changed. (PERMISSION_DENIED, HTTP 403)')
   assert.equal(describeError(new UiApiError(429, { code: 'RATE_LIMITED', message: 'x' })).code, EXIT.transient)
   assert.equal(describeError(new UiApiError(500, { code: 'INTERNAL_ERROR', message: 'x' })).code, EXIT.unexpected)
   assert.equal(describeError(new UsageError('bad')).code, EXIT.usage)

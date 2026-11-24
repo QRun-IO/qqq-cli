@@ -14,7 +14,7 @@ import { basename, extname } from 'node:path'
 import type { Command } from 'commander'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import {
-  BACK, BulkDeclinedError, BulkMappingError, FilterLabelError, resolveFilterLabels, FormInputError, FormSession, ProcessCancelledError, ProcessError, SavedBulkLoadProfileError, blocksToText, buildFilter, bulkProcesses,
+  BACK, BulkDeclinedError, BulkMappingError, FilterLabelError, resolveFilterLabels, FormInputError, FormSession, notEditableMessage, type TableAction, ProcessCancelledError, ProcessError, SavedBulkLoadProfileError, blocksToText, buildFilter, bulkProcesses,
   checkInputRecords, checkMapping, columnLetter, columnName, columnPreview, deleteSavedBulkLoadProfile, diffMappings, displayDateTime, filterDateTimesToUtc, findColumn, findSavedBulkLoadProfile,
   formatTable, formatValue, isProfileOwner, listSavedBulkLoadProfiles, mappingDocument, mappingFromProfile, mappingRows, parseMappingDocument, profileFromMapping, readFileDescription, resolvePossibleValue,
   runBulkProcess, safeFileName, savedBulkLoadProfilesAvailable, screenToText, searchPossibleValues, setHasHeaderRow, storeSavedBulkLoadProfile, stripTags, structureFields, uploadTemplates, variantParam,
@@ -83,14 +83,24 @@ function addReviewOptions(cmd: Command): Command {
 function addFileOptions(cmd: Command): Command {
   return cmd
     .option('--mapping <file>', 'a mapping document (YAML or JSON): fields to columns, defaults, value mappings; or a saved profile\'s v1 JSON')
-    .option('-c, --column <field=column...>', 'map a field to a column (header name or letter); adds to or replaces the mapping')
-    .option('-d, --default <field=value...>', 'a value for every row (possible values by label or id)')
+    .option('-c, --column <field=column...>', 'map an editable field to a column (header name or letter); adds to or replaces the mapping')
+    .option('-d, --default <field=value...>', 'a value of an editable field for every row (possible values by label or id)')
     .option('--layout <layout>', 'FLAT, TALL or WIDE (tables with child tables)')
     .option('--no-header', 'the file has no header row (columns are letters)')
     .option('--saved <id|name>', 'start from a saved bulk load profile')
     .option('--save-mapping <file>', 'write the mapping used as a document (YAML, or JSON for .json) for --mapping next time')
     .option('--save-profile <name>', 'store the mapping used as a saved bulk load profile (yours) after the load')
     .option('-i, --interactive', 'review and edit the mapping and the value mappings on the terminal')
+}
+
+/**
+ * Refuses a bulk write the table's metadata denies, before any request: a permission that is off
+ * always; a write the table does not take (its capability) when the server offers no bulk process for
+ * it either. A bulk process the server does offer for such a table is the application's own, and runs.
+ */
+function requireBulk(meta: Json, action: TableAction, processName: string | undefined): void {
+  requireTable({ ...meta, capabilities: undefined }, action)
+  if (!processName) requireTable(meta, action)
 }
 
 export function registerBulk(program: Command, ctx: () => Context): void {
@@ -104,8 +114,8 @@ export function registerBulk(program: Command, ctx: () => Context): void {
     .action(async (name: string, options: FileOptions & ReviewOptions) => {
       const c = ctx()
       const meta = await c.tableMeta<Json>(name)
-      requireTable(meta as unknown as Json, 'insert')
       const processName = bulkProcesses(meta, await c.metaData() as unknown as Json).insert
+      requireBulk(meta, 'insert', processName)
       if (!processName) throw new UsageError(`${meta.label} offers no bulk insert to you.`)
       if (options.template !== undefined) return await saveTemplates(c, processName, name, options)
       if (!options.file) throw new UsageError('--file <path> names the file to load (or --template to get a template).')
@@ -114,15 +124,15 @@ export function registerBulk(program: Command, ctx: () => Context): void {
 
   addFileOptions(addReviewOptions(addSelectOptions(table.command('bulk-edit <table>')
     .description('Bulk edit: the chosen records (-r, --where, --filter-json) get the --set values (only those fields change; --clear empties one); with --file, each file row updates the record found by --key fields. Review, then asks unless --yes.'))
-    .option('-s, --set <name=value...>', 'a field and its new value (possible values by label or id)')
-    .option('--clear <field...>', 'fields to empty')
+    .option('-s, --set <name=value...>', 'an editable field and its new value (possible values by label or id)')
+    .option('--clear <field...>', 'editable fields to empty')
     .option('-f, --file <path>', 'edit with a file: rows matched to records by --key')
     .option('-k, --key <fields>', 'with --file: the key field(s) that find each record (name or label; a|b for a compound key)')))
     .action(async (name: string, options: FileOptions & ReviewOptions & SelectOptions & { set?: string[]; clear?: string[] }) => {
       const c = ctx()
       const meta = await c.tableMeta<Json>(name)
-      requireTable(meta as unknown as Json, 'edit')
       const processes = bulkProcesses(meta, await c.metaData() as unknown as Json)
+      requireBulk(meta, 'edit', options.file ? processes.editWithFile : processes.edit)
       if (options.file) {
         if (!processes.editWithFile) throw new UsageError(`${meta.label} offers no bulk edit with a file to you.`)
         if (options.records || options.where || options.filterJson || options.allRecords || options.set || options.clear) throw new UsageError('With --file the file rows choose the records and the values; -r/--where/--set/--clear do not apply.')
@@ -138,8 +148,8 @@ export function registerBulk(program: Command, ctx: () => Context): void {
     .action(async (name: string, options: ReviewOptions & SelectOptions) => {
       const c = ctx()
       const meta = await c.tableMeta<Json>(name)
-      requireTable(meta as unknown as Json, 'delete')
       const processName = bulkProcesses(meta, await c.metaData() as unknown as Json).delete
+      requireBulk(meta, 'delete', processName)
       if (!processName) throw new UsageError(`${meta.label} offers no bulk delete to you.`)
       await runSelected(c, meta, processName, options, 'delete')
     })
@@ -300,8 +310,19 @@ async function drive(c: Context, meta: Json, processName: string, options: Revie
   return outcome
 }
 
+/** Refuses a field of the table, named by name or label, that is not editable (the server's bulk steps do not list such fields). */
+function refuseNotEditable(meta: Json, text: string): void {
+  const fields = Object.values((meta.fields ?? {}) as Record<string, FieldMeta>)
+  const base = text.trim().replace(/,[0-9]+$/, '')
+  const field = fields.find((f) => f.name === base) ?? fields.find((f) => String(f.label ?? '').toLowerCase() === base.toLowerCase())
+  if (field && field.isEditable === false) throw new UsageError(notEditableMessage(field))
+}
+
 /** bulk-edit (no file) and bulk-delete: records chosen by ids or a filter. */
 async function runSelected(c: Context, meta: Json, processName: string, options: ReviewOptions & SelectOptions & { set?: string[]; clear?: string[]; interactive?: boolean }, kind: 'edit' | 'delete'): Promise<void> {
+  const given = parsePairs(options.set, '--set')
+  // a field the server sets is refused here, before anything is asked of the server, in the words --set uses everywhere
+  for (const n of [...Object.keys(given), ...(options.clear ?? [])]) refuseNotEditable(meta, n)
   const records = await resolvedSelection(c, options, meta)
   const procMeta = await c.unwrap(c.client.GET('/qqq/v1/metaData/process/{processName}', { params: { path: { processName } } })) as unknown as ProcessMeta
   try {
@@ -310,7 +331,6 @@ async function runSelected(c: Context, meta: Json, processName: string, options:
     if (error instanceof ProcessError) throw new UsageError(error.message)
     throw error
   }
-  const given = parsePairs(options.set, '--set')
   const fetchImpl = authenticatedFetch(c.target)
   await drive(c, meta, processName, options, kind === 'edit' ? 'Update the records' : 'Delete the records', () => ({
     records,
@@ -382,11 +402,11 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
     values: { tableName: String(meta.name) },
     savedProfile: saved,
     chooseMapping: async (ctx) => {
-      let mapping = doc !== undefined ? parseMappingDocument(doc, ctx.structure, ctx.file) : structuredClone(ctx.suggestion)
+      let mapping = doc !== undefined ? parseMappingDocument(doc, ctx.structure, ctx.file, (meta.fields ?? {}) as Record<string, FieldMeta>) : structuredClone(ctx.suggestion)
       if (ctx.previous && doc === undefined) mapping = structuredClone(ctx.previous)
       if (options.header === false && mapping.hasHeaderRow) for (const w of setHasHeaderRow(mapping, false, ctx.file)) c.note(`warning: ${w}`)
       if (layout) mapping.layout = layout as BulkMapping['layout']
-      applyFlags(mapping, ctx, options)
+      applyFlags(mapping, ctx, options, meta)
       if (isBulkEdit) mapping.keyFields = await chooseKey(ctx, key!, mapping)
       if (options.interactive) {
         const edited = await editMapping(c, ctx, mapping)
@@ -434,21 +454,23 @@ function readMappingFile(path: string): unknown {
 }
 
 /** A field by name, qualified name, label or `Child: Label`. */
-function fieldByText(structure: BulkLoadTableStructure, text: string): { name: string; label: string; field: FieldMeta; tableName: string; isMany: boolean } {
+function fieldByText(structure: BulkLoadTableStructure, text: string, meta?: Json): { name: string; label: string; field: FieldMeta; tableName: string; isMany: boolean } {
   const all = structureFields(structure)
   const { base, wide } = (() => {
     const m = /^(.*),(\d+)$/.exec(text.trim())
     return m ? { base: m[1]!, wide: m[2] } : { base: text.trim(), wide: undefined }
   })()
   const found = all.find((f) => f.name === base) ?? all.find((f) => f.label.toLowerCase() === base.toLowerCase()) ?? all.find((f) => String(f.field.label ?? '').toLowerCase() === base.toLowerCase() && f.isMain)
+  // the server offers a load only the fields a person may set: a field of the table that is missing here for that reason says so
+  if (!found && meta) refuseNotEditable(meta, base)
   if (!found) throw new UsageError(`${text}: no such field (${all.map((f) => f.name).join(', ')})`)
   return { ...found, name: wide !== undefined ? `${found.name},${wide}` : found.name }
 }
 
 /** --column and --default on top of the mapping. */
-function applyFlags(mapping: BulkMapping, ctx: MappingContext, options: FileOptions): void {
+function applyFlags(mapping: BulkMapping, ctx: MappingContext, options: FileOptions, meta?: Json): void {
   for (const [text, column] of Object.entries(parsePairs(options.column, '--column'))) {
-    const f = fieldByText(ctx.structure, text)
+    const f = fieldByText(ctx.structure, text, meta)
     const index = findColumn(ctx.file, column, mapping.hasHeaderRow)
     if (index === undefined) throw new UsageError(`--column ${text}=${column}: no such column (${columnsList(ctx.file, mapping.hasHeaderRow)})`)
     const existing = mapping.fields.find((m) => m.name === f.name)
@@ -459,7 +481,7 @@ function applyFlags(mapping: BulkMapping, ctx: MappingContext, options: FileOpti
     } else mapping.fields.push(entry)
   }
   for (const [text, value] of Object.entries(parsePairs(options.default, '--default'))) {
-    const f = fieldByText(ctx.structure, text)
+    const f = fieldByText(ctx.structure, text, meta)
     const existing = mapping.fields.find((m) => m.name === f.name)
     if (existing) {
       delete existing.column

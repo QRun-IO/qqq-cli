@@ -10,7 +10,7 @@
  */
 
 import type { Command } from 'commander'
-import { OPERATIONS, clearMetaDataCache, getMetaData, readCachedMetaData, readCachedTableMeta } from '@qrun-io/qqq-core'
+import { OPERATIONS, clearMetaDataCache, editableFieldNames, getMetaData, readCachedMetaData, readCachedTableMeta, tablePermits, type TableAction } from '@qrun-io/qqq-core'
 import { UsageError, type Context } from '../context.js'
 import { authenticatedFetch, target } from '../session.js'
 
@@ -42,6 +42,13 @@ Register-ArgumentCompleter -Native -CommandName qqq -ScriptBlock {
 }
 `,
 }
+
+/** The `qqq table` commands that write, and the write each one makes: a table that does not take it is not offered. */
+const TABLE_WRITES: Record<string, TableAction> = { create: 'insert', copy: 'insert', 'bulk-insert': 'insert', update: 'edit', 'widget-form': 'edit', 'bulk-edit': 'edit', delete: 'delete', 'bulk-delete': 'delete' }
+/** Flags whose value starts with a field that gets a value: only fields a person may set are offered. */
+const SET_FLAGS = ['--set', '-s']
+/** The same, on the `qqq table` commands that have them (elsewhere the short forms mean other things). */
+const WRITE_FIELD_FLAGS: Record<string, string[]> = { create: ['--upload', '-u'], update: ['--upload', '-u', '--editor', '-e'], 'bulk-edit': ['--clear'] }
 
 /** The subcommand a word list points at, and the words after it. */
 function locate(root: Command, words: string[]): { command: Command; rest: string[] } {
@@ -109,14 +116,17 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
         }
       }
       const tableInWords = () => rest.find((w) => !w.startsWith('-')) ?? before.find((w, i) => i > 0 && !w.startsWith('-') && (before[i - 1] === 'query' || before[i - 1] === 'get' || before[i - 1] === 'create' || before[i - 1] === 'update' || before[i - 1] === 'count' || before[i - 1] === 'describe' || before[i - 1] === 'delete' || before[i - 1] === 'export' || before[i - 1] === 'children' || before[i - 1] === 'download'))
+      const writesField = command.parent?.name() === 'table' && (WRITE_FIELD_FLAGS[command.name()] ?? []).includes(previous)
       if (current.startsWith('-')) {
         add(command.options.filter((o) => !o.hidden).flatMap((o) => [o.long, o.short].filter(Boolean) as string[]))
         add(program.options.flatMap((o) => [o.long].filter(Boolean) as string[]))
-      } else if (['--where', '-w', '--order', '--fields', '-f', '--set', '-s', '--values', '-v'].includes(previous) || (previous === '-f' && command.name() === 'query')) {
+      } else if (['--where', '-w', '--order', '--fields', '-f', ...SET_FLAGS, '--values', '-v'].includes(previous) || (previous === '-f' && command.name() === 'query') || writesField) {
         const table = tableInWords()
         let fields: string[] = []
         try {
-          if (table) fields = Object.keys((readCachedTableMeta<{ fields?: Record<string, unknown> }>(target().server, table)?.fields) ?? {})
+          const all = (table ? readCachedTableMeta<{ fields?: Record<string, { isEditable?: boolean | null; isHidden?: boolean }> }>(target().server, table)?.fields : undefined) ?? {}
+          // a flag that gives a field a value offers the editable fields only: the server sets the others
+          fields = SET_FLAGS.includes(previous) || writesField ? editableFieldNames(all) : Object.keys(all)
         } catch {
           fields = []
         }
@@ -131,7 +141,11 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
         const m = meta()
         const parent = command.parent?.name()
         const verb = command.name()
-        if (parent === 'table' || ['query', 'get'].includes(verb)) add(Object.keys(m?.tables ?? {}))
+        if (parent === 'table' || ['query', 'get'].includes(verb)) {
+          // a command that writes offers the tables that take that write from this user (permission and capability)
+          const write = parent === 'table' ? TABLE_WRITES[verb] : undefined
+          add(Object.entries((m?.tables ?? {}) as Record<string, Record<string, unknown>>).filter(([, t]) => !write || tablePermits(t, write)).map(([name]) => name))
+        }
         else if (parent === 'process' || verb === 'run') add(Object.keys(m?.processes ?? {}))
         else if (parent === 'widget') add(Object.keys(m?.widgets ?? {}))
         else if (parent === 'report') add(Object.keys(m?.reports ?? {}))
