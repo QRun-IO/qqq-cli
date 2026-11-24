@@ -15,7 +15,7 @@ import type { FieldMeta, FieldValues } from '../forms/fields.js'
 import { resolvePossibleValue, searchPossibleValues } from '../forms/possible-values.js'
 import { BACK, ProcessCancelledError, ProcessError, runProcess, type ProcessStep, type RunnerOptions, type RunOutcome } from '../process/runner.js'
 import type { ScreenBlock } from '../process/screen.js'
-import { assertMapping, bulkEditValues, cleanSuggestion, mappingFromProfile, profileSubmitValues, readFileDescription, readTableStructure, structureFields, type BulkLoadProfile, type BulkLoadTableStructure, type BulkMapping, type FileDescription } from './mapping.js'
+import { assertMapping, bulkEditValues, cleanSuggestion, mappingFromProfile, profileSubmitValues, readFileDescription, readTableStructure, structureFields, withCreatableFields, type BulkLoadProfile, type BulkLoadTableStructure, type BulkMapping, type FileDescription } from './mapping.js'
 
 type J = Record<string, unknown>
 
@@ -181,6 +181,11 @@ export interface BulkRunOptions extends Omit<RunnerOptions, 'provide' | 'values'
   values?: FieldValues
   /** A saved profile to use (its id is sent with the mapping steps). */
   savedProfile?: SavedBulkLoadProfile
+  /**
+   * Bulk insert: the table's fields. Those that are not editable can then be mapped too (a new
+   * record may be given a value for them), though the server's structure lists the editable ones.
+   */
+  tableFields?: Record<string, FieldMeta>
   /** Bulk edit form: the switched-on fields and their values (or BACK). */
   editForm?: (context: { step: ProcessStep; fields: FieldMeta[]; values: FieldValues; canGoBack: boolean }) => Promise<{ values: FieldValues; enabled: string[] } | typeof BACK>
   /** File mapping: the mapping to submit (or BACK). */
@@ -236,6 +241,7 @@ export async function runBulkProcess(options: BulkRunOptions): Promise<BulkOutco
         if (types.includes('BULK_LOAD_FILE_MAPPING_FORM')) {
           structure = readTableStructure(values.tableStructure)
           if (!structure) throw new ProcessError(`${step.label ?? step.name}: the server sent no table structure for the uploaded file`)
+          structure = withCreatableFields(structure, options.tableFields)
           fileDescription = readFileDescription(values)
           if (!options.chooseMapping) throw new ProcessError(`${step.label ?? step.name}: no mapping was given`)
           const fromServer = (values.bulkLoadProfile ?? values.suggestedBulkLoadProfile) as BulkLoadProfile | undefined

@@ -15,7 +15,7 @@
  * label to a column (header name or letter), a default value, or a column with value mappings.
  */
 
-import { notEditableMessage, type FieldMeta } from '../forms/fields.js'
+import { notEditableMessage, refusesValue, type FieldMeta } from '../forms/fields.js'
 import { decodeEntities } from '../render/text.js'
 
 /** A table (and its child tables) a bulk load can fill: the `tableStructure` process value. */
@@ -126,6 +126,19 @@ export function structureFields(structure: BulkLoadTableStructure): StructureFie
   }
   visit(structure)
   return out
+}
+
+/**
+ * The structure a load that CREATES records maps onto: the server's (it lists the editable fields),
+ * plus the main table's fields that are not editable, which a new record may be given a value for.
+ * They can be named in a mapping and are never required of one. A bulk edit changes records: its
+ * structure is returned as it is, and such a field stays refused.
+ */
+export function withCreatableFields(structure: BulkLoadTableStructure, tableFields: Record<string, FieldMeta> | undefined): BulkLoadTableStructure {
+  if (structure.isBulkEdit || !tableFields) return structure
+  const listed = new Set((structure.fields ?? []).map((f) => f.name))
+  const extra = Object.values(tableFields).filter((f) => f.isEditable === false && !listed.has(f.name)).map((f) => ({ ...f, isRequired: false }))
+  return extra.length ? { ...structure, fields: [...(structure.fields ?? []), ...extra] } : structure
 }
 
 /** Whether the table has child tables (TALL and WIDE layouts are offered). */
@@ -410,9 +423,9 @@ export function parseMappingDocument(doc: unknown, structure: BulkLoadTableStruc
     const { field: base, wideIndex } = splitProfileName(key.trim())
     const target = all.find((f) => f.name === base) ?? all.find((f) => f.label.toLowerCase() === base.toLowerCase())
     if (!target) {
-      // the structure lists the fields a load may set: a field of the table that is not editable is named as that
+      // a bulk edit's structure lists the fields a person may change: a field of the table that is not editable is named as that
       const known = Object.values(tableFields ?? {}).find((f) => f.name === base || String(f.label ?? '').toLowerCase() === base.toLowerCase())
-      problems.push(known && known.isEditable === false ? `${key}: ${notEditableMessage(known)}` : `${key}: no such field (${all.map((f) => f.name).join(', ')})`)
+      problems.push(refusesValue(known, structure.isBulkEdit ? 'update' : 'create') ? `${key}: ${notEditableMessage(known!)}` : `${key}: no such field (${all.map((f) => f.name).join(', ')})`)
       continue
     }
     const name = wideIndex !== undefined ? `${target.name},${wideIndex}` : target.name

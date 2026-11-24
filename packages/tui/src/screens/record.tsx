@@ -546,16 +546,12 @@ export class RecordScreen implements Screen {
 
   /**
    * Why a child cannot be added from this record, or undefined: its table takes no new records from
-   * this user, or the field that links it to its parent is not editable (the parent's key is sent as
-   * an ordinary value of the new record, and the server sets that field itself).
+   * this user. A link to the parent that is not editable does not stand in the way: the parent's key
+   * is a value of the NEW record, which the server takes (it refuses a change of it afterwards).
    */
   newChildRefusal(group: AssociationGroup): string | undefined {
     const child = this.childMeta.get(group.table)
     if (!permits((child ?? this.store.meta?.tables?.[group.table]) as never, 'insert')) return `you may not create records in ${child?.label ?? group.label}`
-    for (const j of group.association.join?.joinOns ?? []) {
-      const field = child?.fields?.[j.rightField]
-      if (field && field.isEditable === false) return `${notEditableMessage(field)}, so a new ${child?.label ?? group.label} cannot be linked to this record here`
-    }
     return undefined
   }
 

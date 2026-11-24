@@ -5,8 +5,9 @@
 
 /**
  * Fields that are not editable and tables that do not take a write, against a stub: a value for
- * such a field is refused before anything is sent (one sentence, whatever flag carried it), what
- * is sent never has one, help and completion do not offer them, a write the table's capabilities
+ * such a field is sent with a NEW record (create, copy, a child's link to its parent) and refused
+ * before anything is sent when a record is CHANGED (one sentence, whatever flag carried it), what
+ * an update sends never has one, help and completion say so, a write the table's capabilities
  * rule out is not made, and what the server refuses (400 with fieldErrors, 403) is printed as it
  * was said.
  */
@@ -80,6 +81,8 @@ describe('fields that are not editable, and writes a table does not take', () =>
         stored = { ...stored, ...sent, id: 7 }
         return { record: { values: stored, recordLabel: 'Seven' } }
       }],
+      [/^GET \/table\/line\/3$/, () => ({ record: { values: { id: 3, orderId: 7, sku: 'A1' }, recordLabel: 'Line 3' } })],
+      [/^POST \/table\/line$/, (r) => ({ record: { values: { ...(r.json as J), id: 3 }, recordLabel: 'Line 3' } })],
       [/^(PATCH|POST|DELETE) \/table\/vault(\/1)?$/, (r) => new StubResponse(403, { error: 'x', code: 'PERMISSION_DENIED', message: r.method === 'POST' ? 'Records cannot be added to Vault.' : r.method === 'PATCH' ? 'Records of Vault cannot be changed.' : 'Records of Vault cannot be deleted.', traceId: 'trace-2' })],
       [/^GET \/table\/vault\/1$/, () => ({ record: { values: { id: 1, amount: 5 } } })],
     ])
@@ -94,25 +97,34 @@ describe('fields that are not editable, and writes a table does not take', () =>
     rmSync(dir, { recursive: true, force: true })
   })
 
-  test('create refuses a value for a field that is not editable, from --set, --input-json and --upload, and sends nothing', async () => {
-    const set = await qqq(['table', 'create', 'order', '--set', 'name=Rush', '--set', 'status=SHIPPED'])
-    assert.equal(set.code, 2)
-    assert.equal(set.stderr, NOT_EDITABLE('Status', 'status'))
-    const json = await qqq(['table', 'create', 'order', '--input-json', join(dir, 'whole-record.json')])
-    assert.equal(json.code, 2)
-    assert.equal(json.stderr, NOT_EDITABLE('Status', 'status'))
-    const upload = await qqq(['table', 'create', 'order', '--set', 'name=Rush', '--upload', `receipt=${join(dir, 'file.txt')}`])
-    assert.equal(upload.code, 2)
-    assert.equal(upload.stderr, NOT_EDITABLE('Receipt', 'receipt'))
-    assert.deepEqual(writes(), [])
+  test('create sends a value given for a field that is not editable, from --set, --input-json and --upload', async () => {
+    const set = await qqq(['table', 'create', 'order', '--set', 'name=Rush', '--set', 'status=SHIPPED', '-O', 'json'])
+    assert.equal(set.code, 0, set.stderr)
+    const json = await qqq(['table', 'create', 'order', '--input-json', join(dir, 'whole-record.json'), '-O', 'json'])
+    assert.equal(json.code, 0, json.stderr)
+    assert.deepEqual(writes().map((w) => [w.method, w.path, w.json]), [['POST', '/table/order', { name: 'Rush', status: 'SHIPPED' }], ['POST', '/table/order', { name: 'Rush', status: 'SHIPPED' }]])
+    const upload = await qqq(['table', 'create', 'order', '--set', 'name=Rush', '--set', 'countryId=1', '--set', 'regionCode=US-MO', '--upload', `receipt=${join(dir, 'file.txt')}`, '-O', 'json'])
+    assert.equal(upload.code, 0, upload.stderr)
+    const body = writes()[2]!.body
+    assert.match(body, /name="name"\r\n\r\nRush/)
+    assert.match(body, /name="regionCode"\r\n\r\nUS-MO/)
+    assert.match(body, /name="receipt"; filename="file.txt"/)
+    // what was not given is not sent: the default of a field that is not editable stays the server's
+    assert.doesNotMatch(body, /name="status"/)
   })
 
-  test('update, copy and --editor refuse it with the same sentence, and send nothing', async () => {
+  test('copy sends a --set value for a field that is not editable; what it copies still leaves such fields out', async () => {
+    const r = await qqq(['table', 'copy', 'order', '7', '--set', 'status=SHIPPED', '-O', 'json'])
+    assert.equal(r.code, 0, r.stderr)
+    assert.deepEqual(writes().map((w) => [w.method, w.path, w.json]), [['POST', '/table/order', { name: 'Seven', status: 'SHIPPED', countryId: 1 }]])
+  })
+
+  test('update and --editor refuse it with the one sentence, and send nothing', async () => {
     for (const args of [
       ['table', 'update', 'order', '7', '--set', 'status=SHIPPED'],
       ['table', 'update', 'order', '7', '--input-json', '{"name":"x","status":"SHIPPED"}'],
+      ['table', 'update', 'order', '7', '--input-json', join(dir, 'whole-record.json')],
       ['table', 'update', 'order', '7', '--editor', 'status'],
-      ['table', 'copy', 'order', '7', '--set', 'status=SHIPPED'],
     ]) {
       const r = await qqq(args)
       assert.equal(r.code, 2, args.join(' '))
@@ -133,13 +145,21 @@ describe('fields that are not editable, and writes a table does not take', () =>
     assert.deepEqual(stub.requests.filter((r) => r.path.includes('/processes/') || r.path.includes('/metaData/process/')), [])
   })
 
-  test('a child cannot be given its parent on create when the linking field is not editable', async () => {
-    const r = await qqq(['table', 'create', 'line', '--set', 'orderId=7', '--set', 'sku=A1'])
-    assert.equal(r.code, 2)
-    assert.equal(r.stderr, NOT_EDITABLE('Order', 'orderId'))
-    const parent = await qqq(['table', 'create', 'line', '--parent', 'order=7', '--set', 'sku=A1'])
-    assert.equal(parent.code, 2)
-    assert.equal(parent.stderr, 'Error: --parent order=7: Order (orderId) is not editable: its value is set by the server, so Order Line records cannot be given a parent when they are created\n')
+  test('a child is given its parent on create when the linking field is not editable, by --set and by --parent; an update of the link is refused', async () => {
+    const set = await qqq(['table', 'create', 'line', '--set', 'orderId=7', '--set', 'sku=A1', '-O', 'json'])
+    assert.equal(set.code, 0, set.stderr)
+    const parent = await qqq(['table', 'create', 'line', '--parent', 'order=7', '--set', 'sku=A2', '-O', 'csv'])
+    assert.equal(parent.code, 0, parent.stderr)
+    assert.match(parent.stdout, /Order Line 3,Line 3,"Order 7 \(Seven\), association lines"/)
+    assert.deepEqual(writes().map((w) => [w.method, w.path, w.json]), [['POST', '/table/line', { orderId: '7', sku: 'A1' }], ['POST', '/table/line', { orderId: '7', sku: 'A2' }]])
+    // a --set that contradicts the parent is still caught
+    const contradiction = await qqq(['table', 'create', 'line', '--parent', 'order=7', '--set', 'orderId=8', '--set', 'sku=A3'])
+    assert.equal(contradiction.code, 2)
+    assert.equal(contradiction.stderr, 'Error: --set orderId=8 contradicts --parent order=7 (orderId is 7)\n')
+    stub.requests.length = 0
+    const moved = await qqq(['table', 'update', 'line', '3', '--set', 'orderId=8'])
+    assert.equal(moved.code, 2)
+    assert.equal(moved.stderr, NOT_EDITABLE('Order', 'orderId'))
     assert.deepEqual(writes(), [])
   })
 
@@ -234,20 +254,24 @@ describe('fields that are not editable, and writes a table does not take', () =>
     }
   })
 
-  test('completion offers --set, --upload, --editor and --clear the editable fields only, and a write command only the tables that take it', async () => {
+  test('completion offers a flag that changes a record the editable fields only, a flag that fills a new record every field, and a write command only the tables that take it', async () => {
     // completion reads the cached metadata: these fill the cache
     assert.equal((await qqq(['table', 'list', '-O', 'json'])).code, 0)
     assert.equal((await qqq(['table', 'describe', 'order', '-O', 'json'])).code, 0)
     const complete = async (...words: string[]) => (await qqq(['__complete', '--', ...words])).stdout.split('\n').filter(Boolean)
     const editable = ['countryId', 'name', 'photo']
-    assert.deepEqual(await complete('table', 'create', 'order', '--set', ''), editable)
+    const every = ['countryId', 'createDate', 'id', 'name', 'photo', 'receipt', 'regionCode', 'secret', 'status']
     assert.deepEqual(await complete('table', 'update', 'order', '7', '-s', ''), editable)
-    assert.deepEqual(await complete('table', 'copy', 'order', '7', '--set', ''), editable)
+    assert.deepEqual(await complete('table', 'update', 'order', '7', '--upload', ''), editable)
     assert.deepEqual(await complete('table', 'bulk-edit', 'order', '--set', ''), editable)
     assert.deepEqual(await complete('table', 'bulk-edit', 'order', '--clear', ''), editable)
-    assert.deepEqual(await complete('table', 'create', 'order', '--upload', ''), editable)
     assert.deepEqual(await complete('table', 'update', 'order', '7', '--editor', ''), editable)
     assert.deepEqual(await complete('table', 'update', 'order', '7', '--set', 's'), [])
+    // a new record may be given a value for any field
+    assert.deepEqual(await complete('table', 'create', 'order', '--set', ''), every)
+    assert.deepEqual(await complete('table', 'create', 'order', '-s', 's'), ['secret', 'status'])
+    assert.deepEqual(await complete('table', 'copy', 'order', '7', '--set', ''), every)
+    assert.deepEqual(await complete('table', 'create', 'order', '--upload', ''), every)
     // reading flags still offer every field
     assert.deepEqual(await complete('table', 'query', 'order', '--where', 's'), ['secret', 'status'])
     assert.deepEqual(await complete('table', 'query', 'order', '--fields', 'cr'), ['createDate'])
@@ -259,15 +283,24 @@ describe('fields that are not editable, and writes a table does not take', () =>
     for (const verb of ['create', 'copy', 'update', 'delete', 'bulk-insert', 'bulk-edit', 'bulk-delete', 'widget-form']) assert.deepEqual(await complete('table', verb, ''), writable, verb)
   })
 
-  test('help says that only editable fields take a value', async () => {
-    for (const verb of ['create', 'update']) {
+  test('help says that only editable fields take a value when a record is changed, and that a new record may be given the others', async () => {
+    const help = async (verb: string) => {
       const r = await qqq(['table', verb, '--help'])
       assert.equal(r.code, 0)
-      const text = r.stdout.replace(/\s+/g, ' ')
-      assert.match(text, /Only editable fields take a value \(`qqq table describe <table>` lists them\): the server sets the others\./, verb)
-      assert.match(text, /-s, --set <name=value\.\.\.> values of editable fields/, verb)
+      return r.stdout.replace(/\s+/g, ' ')
     }
-    assert.match((await qqq(['table', 'bulk-edit', '--help'])).stdout.replace(/\s+/g, ' '), /-s, --set <name=value\.\.\.> an editable field and its new value/)
-    assert.match((await qqq(['table', 'copy', '--help'])).stdout.replace(/\s+/g, ' '), /-s, --set <name=value\.\.\.> values of editable fields to change in the copy/)
+    const update = await help('update')
+    assert.match(update, /Only editable fields take a value \(`qqq table describe <table>` lists them\): the server sets the others\./)
+    assert.match(update, /-s, --set <name=value\.\.\.> values of editable fields/)
+    assert.match(await help('bulk-edit'), /-s, --set <name=value\.\.\.> an editable field and its new value/)
+    const create = await help('create')
+    assert.doesNotMatch(create, /Only editable fields take a value/)
+    assert.match(create, /A new record may also be given a value for a field that is not editable \(`qqq table describe <table>` shows which are\); once the record exists, `qqq table update` refuses one\./)
+    assert.match(create, /-s, --set <name=value\.\.\.> field values/)
+    assert.doesNotMatch(create, /the linking field must be editable/)
+    assert.doesNotMatch(create, /editable file field/)
+    assert.match(await help('copy'), /-s, --set <name=value\.\.\.> values to change or add in the copy \(a field that is not editable takes one too\)/)
+    const load = await help('bulk-insert')
+    assert.doesNotMatch(load, /map an editable field|a value of an editable field/)
   })
 })

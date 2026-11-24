@@ -45,7 +45,11 @@ Register-ArgumentCompleter -Native -CommandName qqq -ScriptBlock {
 
 /** The `qqq table` commands that write, and the write each one makes: a table that does not take it is not offered. */
 const TABLE_WRITES: Record<string, TableAction> = { create: 'insert', copy: 'insert', 'bulk-insert': 'insert', update: 'edit', 'widget-form': 'edit', 'bulk-edit': 'edit', delete: 'delete', 'bulk-delete': 'delete' }
-/** Flags whose value starts with a field that gets a value: only fields a person may set are offered. */
+/**
+ * Flags whose value starts with a field that gets a value. On a command that changes records only the
+ * fields a person may change are offered; on one that makes a new record (create, copy) every field,
+ * since a new record may be given a value for a field that is not editable.
+ */
 const SET_FLAGS = ['--set', '-s']
 /** The same, on the `qqq table` commands that have them (elsewhere the short forms mean other things). */
 const WRITE_FIELD_FLAGS: Record<string, string[]> = { create: ['--upload', '-u'], update: ['--upload', '-u', '--editor', '-e'], 'bulk-edit': ['--clear'] }
@@ -125,8 +129,9 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
         let fields: string[] = []
         try {
           const all = (table ? readCachedTableMeta<{ fields?: Record<string, { isEditable?: boolean | null; isHidden?: boolean }> }>(target().server, table)?.fields : undefined) ?? {}
-          // a flag that gives a field a value offers the editable fields only: the server sets the others
-          fields = SET_FLAGS.includes(previous) || writesField ? editableFieldNames(all) : Object.keys(all)
+          // a flag that changes a record's field offers the editable fields only: the server sets the others
+          const creates = command.parent?.name() === 'table' && TABLE_WRITES[command.name()] === 'insert'
+          fields = (SET_FLAGS.includes(previous) || writesField) && !creates ? editableFieldNames(all) : Object.keys(all)
         } catch {
           fields = []
         }

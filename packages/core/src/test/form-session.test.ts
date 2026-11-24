@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ChoiceError, FormInputError, FormSession } from '../forms/form-session.js'
-import { editableFieldNames, notEditableMessage, type FieldMeta } from '../forms/fields.js'
+import { editableFieldNames, notEditableMessage, refusesValue, type FieldMeta } from '../forms/fields.js'
 
 const fields: FieldMeta[] = [
   { name: 'label', label: 'Label', type: 'STRING', isRequired: true },
@@ -137,4 +137,45 @@ test('changing a dependency clears its editable dependents only: one that is not
   assert.deepEqual(change.cleared, ['stateId'])
   assert.equal(s.values.regionCode, 'US-MO')
   assert.equal(s.values.stateId, null)
+})
+
+test('a form that creates a record takes a value for a field that is not editable and submits it; a form over an existing record refuses it', async () => {
+  const create = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, exclude: ['id'], creating: true })
+  assert.equal(create.isReadOnly('status'), true, 'without a value it is shown, not asked for')
+  assert.deepEqual(create.editable.map((f) => f.name), ['name', 'countryId', 'stateId'])
+  await create.set('name', 'Max')
+  await create.set('status', 'SHIPPED')
+  assert.equal(create.isReadOnly('status'), false, 'given a value, it is an input of this form')
+  assert.deepEqual(create.editable.map((f) => f.name), ['name', 'status', 'countryId', 'stateId'])
+  assert.deepEqual(create.submission(), { name: 'Max', status: 'SHIPPED' })
+  // the key the form does not ask for is sent when a value is given for it, like any other field that is not editable
+  await create.set('id', 5)
+  assert.deepEqual(create.submission(), { id: 5, name: 'Max', status: 'SHIPPED' })
+  const update = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, initialValues: { id: 7, name: 'Rex', status: 'NEW' } })
+  await assert.rejects(update.set('status', 'SHIPPED'), (e: unknown) => e instanceof FormInputError && e.message === 'Status (status) is not editable: its value is set by the server')
+  assert.equal(update.isReadOnly('status'), true)
+  assert.deepEqual(update.submission(), { name: 'Rex' })
+})
+
+test('a new record opened with values (a preset, a link to its parent) submits the ones for fields that are not editable; a default alone is not sent', async () => {
+  const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, exclude: ['id'], creating: true, initialValues: { regionCode: 'US-MO' } })
+  assert.equal(s.values.status, 'NEW', 'the default is there to show')
+  assert.equal(s.isReadOnly('regionCode'), false)
+  assert.equal(s.isReadOnly('status'), true)
+  assert.equal(s.isReadOnly('id'), true)
+  assert.deepEqual(s.submission(), { regionCode: 'US-MO' })
+  // the same values on a form that changes a record are shown and never sent
+  const edit = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, initialValues: { regionCode: 'US-MO' } })
+  assert.equal(edit.isReadOnly('regionCode'), true)
+  assert.deepEqual(edit.submission(), {})
+})
+
+test('the rule: a value for a field that is not editable is refused when a record is changed, not when one is created', () => {
+  assert.equal(refusesValue({ isEditable: false }, 'update'), true)
+  assert.equal(refusesValue({ isEditable: false }, 'create'), false)
+  for (const write of ['create', 'update'] as const) {
+    assert.equal(refusesValue({ isEditable: true }, write), false)
+    assert.equal(refusesValue({}, write), false)
+    assert.equal(refusesValue(undefined, write), false)
+  }
 })

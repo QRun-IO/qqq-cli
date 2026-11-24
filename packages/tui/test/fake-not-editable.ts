@@ -6,8 +6,8 @@
 /**
  * Fields that are not editable, as a server with the rule serves and enforces them: a ticket whose
  * key, status, pin and create date the server sets; a note whose link to its ticket is not
- * editable; a save the server refuses naming fields (400 with fieldErrors); a delete it refuses
- * although the metadata offers it (403).
+ * editable (a new note is given it, an existing one keeps it); a save the server refuses naming
+ * fields (400 with fieldErrors); a delete it refuses although the metadata offers it (403).
  */
 
 type J = Record<string, unknown>
@@ -57,6 +57,9 @@ export async function notEditableRoute(path: string, method: string, body: unkno
     if (sent.subject === 'locked') return json({ error: 'Error updating Ticket: Status cannot be changed.', code: 'BAD_REQUEST', message: 'Error updating Ticket: Status cannot be changed.', fieldErrors: [{ field: 'status', message: 'Status cannot be changed.' }] }, 400)
     return json({ record: { values: { ...TICKET, ...sent }, recordLabel: String(sent.subject ?? TICKET.subject) } })
   }
+  if (path === '/table/ticketNote' && method === 'POST') return json({ record: { values: { ...(body as J), id: 5 }, recordLabel: 'new note' } })
+  if (path === '/table/ticketNote/5' && method === 'GET') return json({ record: { values: { id: 5, ticketId: 1, text: 'old' }, displayValues: {}, recordLabel: 'old' } })
+  if (path === '/table/ticketNote/5' && method === 'PATCH') return json({ record: { values: { id: 5, ticketId: 1, ...(body as J) }, recordLabel: 'old' } })
   if (path === '/table/ticket' && method === 'POST') return json({ record: { values: { ...(body as J), id: 12 }, recordLabel: 'new' } })
   if (path === '/table/ticket/1' && method === 'DELETE') return json({ error: 'Records of Ticket cannot be deleted.', code: 'PERMISSION_DENIED', message: 'Records of Ticket cannot be deleted.' }, 403)
   return undefined

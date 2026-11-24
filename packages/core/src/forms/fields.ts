@@ -178,10 +178,23 @@ export function validateValues(fields: Iterable<FieldMeta>, values: FieldValues,
   return problems
 }
 
+/** The two writes that carry field values: a new record, or a change to one that exists. */
+export type FieldWrite = 'create' | 'update'
+
 /**
- * What a client says when a person gives a value for a field that is not editable: the field by
- * its label and name, and that the server sets it. One wording for `--set`, `--input-json`,
- * `--upload`, `--editor`, bulk edit and the forms.
+ * The rule for a value a person gives a field that is not editable, as the server keeps it: a
+ * CHANGE to an existing record (update, bulk edit, a widget's form) is refused, so the clients
+ * refuse it before anything is sent; a NEW record (create, copy, a child's link to its parent, a
+ * create opened with values, a bulk insert) may be given one, and it is sent.
+ */
+export function refusesValue(field: { isEditable?: boolean | null } | undefined, write: FieldWrite): boolean {
+  return write === 'update' && field?.isEditable === false
+}
+
+/**
+ * What a client says when a person gives a value for a field that is not editable while changing a
+ * record (see {@link refusesValue}): the field by its label and name, and that the server sets it.
+ * One wording for `--set`, `--input-json`, `--upload`, `--editor`, bulk edit and the edit form.
  */
 export function notEditableMessage(field: { name?: unknown; label?: unknown }): string {
   const name = String(field.name ?? '')
@@ -189,7 +202,7 @@ export function notEditableMessage(field: { name?: unknown; label?: unknown }): 
   return `${label}${name && name !== label ? ` (${name})` : ''} is not editable: its value is set by the server`
 }
 
-/** The fields of a table a person may give a value for: editable and not hidden. */
+/** The fields of a table a person may change: editable and not hidden. */
 export function editableFieldNames(fields: Record<string, { isEditable?: boolean | null; isHidden?: boolean } | undefined> | undefined): string[] {
   return Object.entries(fields ?? {}).filter(([, f]) => f && f.isEditable !== false && !f.isHidden).map(([name]) => name)
 }

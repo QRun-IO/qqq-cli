@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   bulkEditValues, checkMapping, cleanSuggestion, columnLetter, diffMappings, findColumn, mappingDocument, mappingFromProfile, parseMappingDocument, profileFromMapping, profileSubmitValues,
-  readFileDescription, setHasHeaderRow, structureFields, uploadTemplates, type BulkLoadProfile, type BulkLoadTableStructure,
+  readFileDescription, setHasHeaderRow, structureFields, uploadTemplates, withCreatableFields, type BulkLoadProfile, type BulkLoadTableStructure,
 } from '../bulk/mapping.js'
 import { BACK, type ProcessMeta } from '../process/runner.js'
 import { BulkDeclinedError, bulkProcesses, findSavedBulkLoadProfile, isProfileOwner, listSavedBulkLoadProfiles, runBulkProcess, savedBulkLoadProfilesAvailable, splitProfilesByOwner, storeSavedBulkLoadProfile } from '../bulk/run.js'
@@ -69,6 +69,26 @@ test('a mapping document takes labels, child fields, value mappings and reports 
   assert.equal(mapping.layout, 'TALL')
   assert.deepEqual(mapping.fields.find((f) => f.name === 'pets.name'), { name: 'pets.name', column: 2, header: 'Birth Date', doValueMapping: true, valueMappings: { x: 'Rex' } })
   assert.throws(() => parseMappingDocument({ layout: 'ROUND', fields: { bogus: 'A', firstName: 'Nowhere', lastName: {} } }, structure, file), (e: Error) => /ROUND/.test(e.message) && /bogus: no such field/.test(e.message) && /no column Nowhere/.test(e.message) && /lastName: give a column or a default/.test(e.message))
+})
+
+test('a load that creates records maps a field of the table that is not editable; a bulk edit with a file refuses it by name', () => {
+  const tableFields = { id: { name: 'id', label: 'Id', type: 'INTEGER', isEditable: false }, status: { name: 'status', label: 'Status', type: 'STRING', isEditable: false, isRequired: true }, firstName: structure.fields[0]! }
+  // the server lists the editable fields; a new record may be given the others too, and none of them is required of the mapping
+  const forInsert = withCreatableFields(structure, tableFields)
+  assert.deepEqual(forInsert.fields.map((f) => f.name), ['firstName', 'lastName', 'birthDate', 'isEmployed', 'id', 'status'])
+  assert.equal(forInsert.fields.find((f) => f.name === 'status')!.isRequired, false)
+  assert.deepEqual(cleanSuggestion(undefined, forInsert, file).fields.map((f) => f.name), ['firstName', 'lastName'])
+  const mapping = parseMappingDocument({ fields: { firstName: 'A', lastName: 'B', Status: { default: 'NEW' }, id: 'C' } }, forInsert, file, tableFields)
+  assert.deepEqual(mapping.fields.slice(2), [{ name: 'status', defaultValue: 'NEW' }, { name: 'id', column: 2, header: 'Birth Date' }])
+  assert.deepEqual(checkMapping(mapping, forInsert, file).errors, [])
+  assert.deepEqual(JSON.parse(profileSubmitValues(mapping).fieldListJSON!).slice(2), [{ fieldName: 'status', defaultValue: 'NEW' }, { fieldName: 'id', columnIndex: 2, headerName: 'Birth Date', doValueMapping: false, clearIfEmpty: false }])
+  // a bulk edit changes records: its structure stays the server's, and such a field is refused by name
+  const forEdit: BulkLoadTableStructure = { ...structure, isBulkEdit: true }
+  assert.equal(withCreatableFields(forEdit, tableFields), forEdit)
+  assert.equal(withCreatableFields(structure, undefined), structure)
+  assert.throws(() => parseMappingDocument({ fields: { firstName: 'A', status: 'B' } }, forEdit, file, tableFields), (e: Error) => /status: Status \(status\) is not editable: its value is set by the server/.test(e.message))
+  // a load whose structure does not offer the field says what it can fill, not that the server sets it
+  assert.throws(() => parseMappingDocument({ fields: { status: 'B' } }, structure, file, tableFields), (e: Error) => /status: no such field \(firstName, /.test(e.message) && !/not editable/.test(e.message))
 })
 
 test('a document round-trips through mappingDocument, and a v1 profile is read as a document', () => {

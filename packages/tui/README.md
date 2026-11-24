@@ -134,7 +134,7 @@ Keys on one screen:
 | Record | `l` open the row under the cursor, `Z` share (shareable tables), `t` tags, `A` audits, `D` developer, `c` copy; with the collaboration extension `C` comments, `P` attachments, `K` tasks, `T` timeline, `W` follow / stop following |
 | Comments, attachments, tasks | `n` adds (a comment, an upload from the file navigator, a task); Enter replies, downloads (file navigator) or deletes, marks a task done or open |
 | `:` output | `J` switches an extension operation's JSON between rows and sub-tables and the raw JSON |
-| Form | Tab and ↑↓ move, Enter or typing opens a picker, Ctrl+S save, Esc asks before dropping changes. Fields that are not editable are rows with their values ("(set by the server)" on a new record): the cursor passes over them and they are never sent |
+| Form | Tab and ↑↓ move, Enter or typing opens a picker, Ctrl+S save, Esc asks before dropping changes. Fields that are not editable are rows with their values ("(set by the server)" on a new record): the cursor passes over them and they are never sent. A new record that was given a value for one (a new child's link to its parent, `:table create <t> -s field=value`) has it as an input, and it is sent |
 | Process | Ctrl+S continue, F4 back (when the step allows), Esc cancel, `w` save the step's file, `n` `p` page the records |
 | Bulk wizard | Space switch a field on (bulk edit), Enter choose, `h` header row, `l` layout, `k` key fields, `P` saved profiles, `v` validate, Ctrl+S next, F4 back |
 | Widget | Enter on its heading: reload, dropdowns, export CSV, run, versions, setup editors |

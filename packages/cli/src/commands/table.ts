@@ -5,7 +5,7 @@
 
 import { basename } from 'node:path'
 import type { Command } from 'commander'
-import { exportFileName, deniedTableReason, notEditableMessage, tableTakesWrite, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, readViewSettings, writeViewSettings, type DynamicFormPayload, withJoinFields, AssociationError, FilterLabelError, resolveFilterLabels, associationJoin, buildFilter, columnStatsAvailability, combineWithQuickSearch, computeColumnStats, computeLoadedColumnStats, type LoadedColumnStats, copyRecordValues, defaultJoinColumns, exposedJoins, fieldLabel, filterDateTimesToUtc, findRecordByKey, findSavedView, FormInputError, FormSession, gotoKeys, isGotoKey, JoinError, joinFieldNames, listSavedViews, listTableVariants, parentLinkValues, planJoins, printFilter, quickSearchFields, quickSearchFilter, relatedRecordTarget, resolveField, runColumnStats, safeFileName, saveDownload, SavedViewError, savedViewProcesses, variantBody, variantParam, viewToQuery, type ExposedJoin, type FieldMeta, type QueryFilter, type QueryJoin, type RecordLike, type TableMetaLike } from '@qrun-io/qqq-core'
+import { exportFileName, deniedTableReason, notEditableMessage, refusesValue, type FieldWrite, tableTakesWrite, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, readViewSettings, writeViewSettings, type DynamicFormPayload, withJoinFields, AssociationError, FilterLabelError, resolveFilterLabels, associationJoin, buildFilter, columnStatsAvailability, combineWithQuickSearch, computeColumnStats, computeLoadedColumnStats, type LoadedColumnStats, copyRecordValues, defaultJoinColumns, exposedJoins, fieldLabel, filterDateTimesToUtc, findRecordByKey, findSavedView, FormInputError, FormSession, gotoKeys, isGotoKey, JoinError, joinFieldNames, listSavedViews, listTableVariants, parentLinkValues, planJoins, printFilter, quickSearchFields, quickSearchFilter, relatedRecordTarget, resolveField, runColumnStats, safeFileName, saveDownload, SavedViewError, savedViewProcesses, variantBody, variantParam, viewToQuery, type ExposedJoin, type FieldMeta, type QueryFilter, type QueryJoin, type RecordLike, type TableMetaLike } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { promptForm } from '../prompt.js'
 import { authenticatedFetch } from '../session.js'
@@ -484,11 +484,14 @@ export function registerTable(program: Command, ctx: () => Context): void {
       await showRecord(c, name, primaryKey, { ...show, query: { queryJoins: plan.joins ? JSON.stringify(plan.joins) : undefined, tableVariant: variantParam(variant) }, joined: plan.used })
     })
 
-  /** Fills a form session from --set / --input-json, then prompts when asked or when required values are missing on a terminal. */
-  async function fillForm(c: Context, meta: Json, name: string, given: Json, options: { interactive?: boolean }, initial?: Json, exclude?: string[], cleared: Set<string> = new Set()): Promise<FormSession> {
+  /**
+   * Fills a form session from --set / --input-json, then prompts when asked or when required values are missing on a terminal.
+   * `creating`: the values are for a new record (create, copy), which may be given one for a field that is not editable.
+   */
+  async function fillForm(c: Context, meta: Json, name: string, given: Json, options: { interactive?: boolean; creating?: boolean }, initial?: Json, exclude?: string[], cleared: Set<string> = new Set()): Promise<FormSession> {
     const fields = Object.values((meta.fields ?? {}) as Record<string, FieldMeta>)
     for (const k of Object.keys(given)) if (!(meta.fields as Json)[k]) throw new UsageError(`No field "${k}" in ${name}; fields: ${Object.keys(meta.fields as Json).join(', ')}`)
-    const session = new FormSession({ baseUrl: c.server, fetch: authenticatedFetch(c.target), scope: { table: name }, fields, initialValues: initial, tableMeta: meta as never, exclude: exclude ?? (initial ? [] : [String(meta.primaryKeyField)]) })
+    const session = new FormSession({ baseUrl: c.server, fetch: authenticatedFetch(c.target), scope: { table: name }, fields, initialValues: initial, tableMeta: meta as never, exclude: exclude ?? (initial ? [] : [String(meta.primaryKeyField)]), creating: options.creating })
     await session.load()
     for (const k of session.promptOrder(Object.keys(given))) {
       try {
@@ -507,23 +510,24 @@ export function registerTable(program: Command, ctx: () => Context): void {
   }
 
   /**
-   * Refuses, before anything is sent, a write that names a field that is not editable: the same
-   * sentence whether the name came from --set, --input-json, --upload, --editor, --parent or a widget.
+   * Refuses, before anything is sent, a change to a record that names a field that is not editable:
+   * the same sentence whether the name came from --set, --input-json, --upload, --editor or a widget.
+   * A new record may be given a value for such a field (the kernel's rule, `refusesValue`).
    */
-  function refuseNotEditable(fields: Record<string, FieldMeta | undefined>, names: Iterable<string>): void {
+  function refuseNotEditable(fields: Record<string, FieldMeta | undefined>, names: Iterable<string>, write: FieldWrite = 'update'): void {
     for (const name of names) {
       const field = fields[name]
-      if (field && field.isEditable === false) throw new UsageError(notEditableMessage(field))
+      if (field && refusesValue(field, write)) throw new UsageError(notEditableMessage(field))
     }
   }
 
-  /** `--upload field=path` pairs as files, checked against the table's fields (a file field that is not editable takes no file). */
-  function readUploads(meta: Json, pairs: string[] | undefined): Record<string, File> {
+  /** `--upload field=path` pairs as files, checked against the table's fields (a file field that is not editable takes a file with a new record only). */
+  function readUploads(meta: Json, pairs: string[] | undefined, write: FieldWrite): Record<string, File> {
     const out: Record<string, File> = {}
     const fields = (meta.fields ?? {}) as Record<string, Json>
     for (const [field, path] of Object.entries(parsePairs(pairs, '--upload'))) {
       if (!fields[field]) throw new UsageError(`No field "${field}" in ${String(meta.name)}`)
-      refuseNotEditable(fields as Record<string, FieldMeta>, [field])
+      refuseNotEditable(fields as Record<string, FieldMeta>, [field], write)
       const bytes = readFileArg(path, `--upload ${field}`)
       out[field] = new File([bytes as BlobPart], basename(path))
     }
@@ -541,14 +545,14 @@ export function registerTable(program: Command, ctx: () => Context): void {
   }
 
   table.command('create <table>')
-    .description('Insert a record from --set name=value pairs or --input-json; -i prompts for the rest. Possible-value fields take a label or an id. Only editable fields take a value (`qqq table describe <table>` lists them): the server sets the others.')
-    .option('-s, --set <name=value...>', 'values of editable fields')
-    .option('--input-json <json|file|->', 'the record as a JSON object of editable field values')
+    .description('Insert a record from --set name=value pairs or --input-json; -i prompts for the editable fields that are left. Possible-value fields take a label or an id. A new record may also be given a value for a field that is not editable (`qqq table describe <table>` shows which are); once the record exists, `qqq table update` refuses one.')
+    .option('-s, --set <name=value...>', 'field values')
+    .option('--input-json <json|file|->', 'the whole record as a JSON object of field values')
     .option('-i, --interactive', 'prompt for the editable fields on the terminal')
     .option('--generate-input-skeleton', 'print an empty JSON object with the editable fields and stop')
-    .option('--parent <table=primaryKey>', 'create a child record linked to this parent (through the parent table\'s association; the linking field must be editable)')
+    .option('--parent <table=primaryKey>', 'create a child record linked to this parent (through the parent table\'s association)')
     .option('--association <name>', 'with --parent: the association, when the parent has several to this table')
-    .option('-u, --upload <field=path...>', 'a file for an editable file field (sent as multipart/form-data)')
+    .option('-u, --upload <field=path...>', 'a file for a file field (sent as multipart/form-data)')
     .option(...VARIANT_OPTION)
     .action(async (name: string, options: { set?: string[]; inputJson?: string; interactive?: boolean; generateInputSkeleton?: boolean; parent?: string; association?: string; upload?: string[]; variant?: string }) => {
       const c = ctx()
@@ -562,7 +566,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
         return
       }
       const given: Json = { ...(options.inputJson ? readJson(options.inputJson, '--input-json') as Json : {}), ...parsePairs(options.set, '--set') }
-      const uploads = readUploads(meta, options.upload)
+      const uploads = readUploads(meta, options.upload, 'create')
       let parentNote = ''
       if (options.parent) {
         const at = options.parent.indexOf('=')
@@ -579,8 +583,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
           throw error
         }
         for (const [field, value] of Object.entries(link.values)) {
-          // the parent's key is sent as an ordinary value of the child: a linking field the server sets cannot take it
-          if (fields[field]?.isEditable === false) throw new UsageError(`--parent ${options.parent}: ${notEditableMessage(fields[field]!)}, so ${String(meta.label ?? name)} records cannot be given a parent when they are created`)
+          // the parent's key is sent as an ordinary value of the new child, whether or not the linking field is editable afterwards
           if (given[field] !== undefined && String(given[field]) !== String(value)) throw new UsageError(`--set ${field}=${String(given[field])} contradicts --parent ${options.parent} (${field} is ${String(value)})`)
           given[field] = String(value)
         }
@@ -588,9 +591,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
       }
       if (!Object.keys(given).length && !Object.keys(uploads).length && !options.interactive) throw new UsageError('Give field values with --set name=value or --input-json, or prompt with -i.')
       const variant = await chooseVariant(c, meta, options.variant, { write: true })
-      const session = await fillForm(c, meta, name, given, options)
-      // a field the form's adjuster turned not editable after it was given is refused too, not dropped in silence
-      refuseNotEditable(session.fields, [...Object.keys(given), ...Object.keys(uploads)])
+      const session = await fillForm(c, meta, name, given, { ...options, creating: true })
       const problems = session.validate(Object.keys(uploads).length ? Object.keys(session.fields).filter((n) => !uploads[n]) : undefined)
       if (Object.keys(problems).length) validationError(session, problems)
       const result = Object.keys(uploads).length
@@ -603,7 +604,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
 
   table.command('copy <table> <primaryKey>')
     .description('Copy a record: its values prefill a new record (primary key, non-editable and file fields dropped), --set changes some, and it is inserted as a separate record.')
-    .option('-s, --set <name=value...>', 'values of editable fields to change in the copy')
+    .option('-s, --set <name=value...>', 'values to change or add in the copy (a field that is not editable takes one too)')
     .option('-i, --interactive', 'prompt for every editable field, the copied values shown')
     .option('--dry-run', 'print the values the copy would insert and stop')
     .option(...VARIANT_OPTION)
@@ -618,7 +619,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
       const sourceRecord = (source.record ?? source) as Json
       const copied = copyRecordValues(meta, sourceRecord)
       const given = parsePairs(options.set, '--set')
-      const session = await fillForm(c, meta, name, given, { interactive: false }, copied, [String(meta.primaryKeyField)])
+      const session = await fillForm(c, meta, name, given, { interactive: false, creating: true }, copied, [String(meta.primaryKeyField)])
       for (const [field, label] of Object.entries((sourceRecord.displayValues ?? {}) as Json)) if (((meta.fields as Record<string, Json>)[field])?.type !== 'DATE_TIME' && copied[field] !== undefined && given[field] === undefined && session.values[field] === copied[field]) session.displayValues[field] = String(label)
       if (options.interactive) await promptForm(session, { skipSet: false })
       const problems = session.validate()
@@ -649,7 +650,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
       requireTable(meta as unknown as Json, 'edit')
       const variant = await chooseVariant(c, meta, options.variant, { write: true })
       const given = { ...(options.inputJson ? readJson(options.inputJson, '--input-json') as Json : {}), ...parsePairs(options.set, '--set') }
-      const uploads = readUploads(meta, options.upload)
+      const uploads = readUploads(meta, options.upload, 'update')
       if (!Object.keys(given).length && !Object.keys(uploads).length && !options.interactive && !options.editor?.length) throw new UsageError('Give field values with --set name=value or --input-json, -e field for $EDITOR, or prompt with -i.')
       // the record's current values: contingent fields need their dependencies (a city needs its
       // state), possible-value lookups are narrowed by them, and -i shows them

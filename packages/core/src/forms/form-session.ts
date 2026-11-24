@@ -7,12 +7,14 @@
  * One form being filled in: a table record (create or edit) or a process step. Holds the field
  * definitions and values, keeps contingent fields consistent (clears dependents when a dependency
  * changes, disables them while a dependency is unset), resolves possible values typed as labels,
- * runs form adjusters on load and on change, and validates before submit. Both heads drive it:
- * the CLI from flags and prompts, the TUI from key presses.
+ * runs form adjusters on load and on change, and validates before submit. It keeps the rule for
+ * fields that are not editable (`refusesValue`): refused when a record is changed, taken and
+ * submitted when one is created. Both heads drive it: the CLI from flags and prompts, the TUI from
+ * key presses.
  */
 
 import { applyAdjustment, fieldAdjusterIdentifier, hasTableOnLoadAdjuster, runFormAdjuster, type FormAdjusterOutput } from './adjuster.js'
-import { applyBehaviors, dependentsOf, dependencyValues, getDependencies, isContingentlyDisabled, isMissingValue, missingDependencies, notEditableMessage, validateValues, type FieldMeta, type FieldValues, type PossibleValue } from './fields.js'
+import { applyBehaviors, dependentsOf, dependencyValues, getDependencies, isContingentlyDisabled, isMissingValue, missingDependencies, notEditableMessage, refusesValue, validateValues, type FieldMeta, type FieldValues, type FieldWrite, type PossibleValue } from './fields.js'
 import { defaultTimeZone, isInstant, localToUtc, utcToLocal } from './datetime.js'
 import { resolvePossibleValue, searchPossibleValues, type FormScope } from './possible-values.js'
 
@@ -26,6 +28,12 @@ export interface FormSessionOptions {
   tableMeta?: { supplementalMetaData?: Record<string, unknown> }
   /** Fields never offered for input (the primary key on create). */
   exclude?: string[]
+  /**
+   * Table forms: the form makes a NEW record (create, copy, a new child). A field that is not
+   * editable then takes a value that is given for it (an initial value, a `set`) and submits it;
+   * without one it is shown and not asked for. A form over an existing record refuses such a value.
+   */
+  creating?: boolean
   /** The zone DATE_TIME values are typed and shown in (default: the TZ environment). */
   timeZone?: string
 }
@@ -59,6 +67,10 @@ export class FormSession {
   private readonly fetchImpl: typeof fetch
   private readonly tableMeta?: FormSessionOptions['tableMeta']
   private readonly exclude: Set<string>
+  /** What the form's values are for: a new record, or a change to one (the default; a process step's fields are the step's own). */
+  private readonly write: FieldWrite
+  /** A new record's fields that were given a value (initial values, `set`): one that is not editable is then an input of this form, and submitted. */
+  private readonly given = new Set<string>()
   /** The zone typed DATE_TIME values are read in. */
   readonly timeZone: string
   private readonly originals: FieldValues
@@ -69,10 +81,13 @@ export class FormSession {
     this.scope = options.scope
     this.tableMeta = options.tableMeta
     this.exclude = new Set(options.exclude ?? [])
+    this.write = options.creating ? 'create' : 'update'
     this.order = options.fields.map((f) => f.name)
     this.fields = Object.fromEntries(options.fields.map((f) => [f.name, f]))
     this.values = { ...(options.initialValues ?? {}) }
     this.originals = { ...(options.initialValues ?? {}) }
+    // a new record opened with values (a preset, a child's link to its parent, a copy): they are its to send, the ones for fields that are not editable too
+    if (options.creating) for (const [name, value] of Object.entries(this.values)) if (!isMissingValue(value)) this.given.add(name)
     this.timeZone = options.timeZone ?? defaultTimeZone()
     for (const f of options.fields) if (this.values[f.name] === undefined && f.defaultValue !== undefined && f.defaultValue !== null) this.values[f.name] = f.defaultValue
     // DATE_TIME instants are shown in the local zone
@@ -87,17 +102,28 @@ export class FormSession {
     return output
   }
 
-  /** The editable fields, in form order. */
+  /**
+   * Whether the form takes a field's value from the person and submits it: an editable field the
+   * form asks for, or, on a form that makes a new record, a field that is not editable and was given
+   * a value (the generated key too, when one was given for it).
+   */
+  private takes(field: FieldMeta): boolean {
+    return field.isEditable === false ? this.given.has(field.name) : !this.exclude.has(field.name)
+  }
+
+  /** The fields the form takes values for, in form order: the editable ones, and on a new record those given a value. */
   get editable(): FieldMeta[] {
-    return this.order.map((n) => this.fields[n]!).filter((f) => f.isEditable !== false && !f.isHidden && !this.exclude.has(f.name))
+    return this.order.map((n) => this.fields[n]!).filter((f) => this.takes(f) && !f.isHidden)
   }
 
   /**
    * Whether a field is shown with its value but takes no input and is never submitted: the field is
-   * not editable, or it is one this form does not ask for (the generated primary key on create).
+   * not editable (and, on a form that makes a new record, was given no value), or it is one this
+   * form does not ask for (the generated primary key on create).
    */
   isReadOnly(name: string): boolean {
-    return this.fields[name]?.isEditable === false || this.exclude.has(name)
+    const field = this.fields[name]
+    return field ? !this.takes(field) : this.exclude.has(name)
   }
 
   /**
@@ -177,7 +203,7 @@ export class FormSession {
   async set(name: string, input: unknown): Promise<ChangeResult> {
     const field = this.fields[name]
     if (!field) throw new FormInputError(`No field "${name}"`)
-    if (field.isEditable === false) throw new FormInputError(notEditableMessage(field))
+    if (refusesValue(field, this.write)) throw new FormInputError(notEditableMessage(field))
     if (isContingentlyDisabled(field, this.values)) throw new FormInputError(`${field.label}: ${this.state(name).disabledBecause}`)
     let value: unknown = input
     if (typeof input === 'string') value = applyBehaviors(field, input)
@@ -196,6 +222,8 @@ export class FormSession {
     }
     const before = this.values[name]
     this.values[name] = isMissingValue(value) ? null : value
+    // a new record's value: if the field is not editable (or an adjuster turns it so), it is an input of this form from here on, and submitted
+    if (this.write === 'create') this.given.add(name)
     delete this.errors[name]
     const cleared: string[] = []
     if (String(before ?? '') !== String(this.values[name] ?? '')) {
@@ -274,7 +302,7 @@ export class FormSession {
   }
 }
 
-/** The person's input cannot be applied (unknown field, not editable, dependency unset). */
+/** The person's input cannot be applied (unknown field, not editable on a record that exists, dependency unset). */
 export class FormInputError extends Error {}
 
 /** Typed text did not name one choice. */

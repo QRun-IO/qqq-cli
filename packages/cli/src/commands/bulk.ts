@@ -83,8 +83,8 @@ function addReviewOptions(cmd: Command): Command {
 function addFileOptions(cmd: Command): Command {
   return cmd
     .option('--mapping <file>', 'a mapping document (YAML or JSON): fields to columns, defaults, value mappings; or a saved profile\'s v1 JSON')
-    .option('-c, --column <field=column...>', 'map an editable field to a column (header name or letter); adds to or replaces the mapping')
-    .option('-d, --default <field=value...>', 'a value of an editable field for every row (possible values by label or id)')
+    .option('-c, --column <field=column...>', 'map a field to a column (header name or letter); adds to or replaces the mapping (bulk-edit: an editable field)')
+    .option('-d, --default <field=value...>', 'a value for every row (possible values by label or id; bulk-edit: of an editable field)')
     .option('--layout <layout>', 'FLAT, TALL or WIDE (tables with child tables)')
     .option('--no-header', 'the file has no header row (columns are letters)')
     .option('--saved <id|name>', 'start from a saved bulk load profile')
@@ -310,7 +310,7 @@ async function drive(c: Context, meta: Json, processName: string, options: Revie
   return outcome
 }
 
-/** Refuses a field of the table, named by name or label, that is not editable (the server's bulk steps do not list such fields). */
+/** Bulk edit: refuses a field of the table, named by name or label, that is not editable (the server's bulk edit steps do not list such fields). */
 function refuseNotEditable(meta: Json, text: string): void {
   const fields = Object.values((meta.fields ?? {}) as Record<string, FieldMeta>)
   const base = text.trim().replace(/,[0-9]+$/, '')
@@ -401,6 +401,8 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
     file: { name: basename(path), bytes, type: contentTypeOf(path) },
     values: { tableName: String(meta.name) },
     savedProfile: saved,
+    // a load that creates records may fill a field that is not editable; a bulk edit changes records, and may not
+    tableFields: isBulkEdit ? undefined : (meta.fields ?? {}) as Record<string, FieldMeta>,
     chooseMapping: async (ctx) => {
       let mapping = doc !== undefined ? parseMappingDocument(doc, ctx.structure, ctx.file, (meta.fields ?? {}) as Record<string, FieldMeta>) : structuredClone(ctx.suggestion)
       if (ctx.previous && doc === undefined) mapping = structuredClone(ctx.previous)
@@ -461,8 +463,8 @@ function fieldByText(structure: BulkLoadTableStructure, text: string, meta?: Jso
     return m ? { base: m[1]!, wide: m[2] } : { base: text.trim(), wide: undefined }
   })()
   const found = all.find((f) => f.name === base) ?? all.find((f) => f.label.toLowerCase() === base.toLowerCase()) ?? all.find((f) => String(f.field.label ?? '').toLowerCase() === base.toLowerCase() && f.isMain)
-  // the server offers a load only the fields a person may set: a field of the table that is missing here for that reason says so
-  if (!found && meta) refuseNotEditable(meta, base)
+  // a bulk edit is offered only the fields a person may change: a field of the table that is missing here for that reason says so
+  if (!found && meta && structure.isBulkEdit) refuseNotEditable(meta, base)
   if (!found) throw new UsageError(`${text}: no such field (${all.map((f) => f.name).join(', ')})`)
   return { ...found, name: wide !== undefined ? `${found.name},${wide}` : found.name }
 }
