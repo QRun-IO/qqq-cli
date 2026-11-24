@@ -14,7 +14,7 @@ import { setMouseSetting } from './mouse/settings'
 import { readSplash, setSplashSetting } from './boot-plan'
 import { THEMES } from './theme'
 import { metaHelp, processHelp, tableHelp, applyLiveFix, checkEnvironment, formatReport, buildFilter, readFilePreferences, startDirForSave, startDirForUpload, writeFilePreferences, hasPin, readConfig, readRecents, removePin, setPin, writeConfig, writeIdleMinutes, writeTheme, readIdleMinutes, type QueryFilter } from '@qrun-io/qqq-core'
-import { openApp, openForm, openProcess, openRecord, openTable } from './nav'
+import { openApp, openForm, openProcess, openRecord, openTable, permits } from './nav'
 import { ChoiceOverlay, PromptOverlay } from './overlays/basic'
 import { CommandLineOverlay, HelpOverlay, MenuOverlay, PaletteOverlay } from './overlays/center'
 import { helpKeyGroups, type KeyRow } from './help-keys'
@@ -501,6 +501,10 @@ export class Commands implements CommandsLike {
         return true
       case 'delete':
         if (!args[0]) return false
+        if (!permits(s.meta?.tables?.[table] as never, 'delete')) {
+          s.flash('you may not delete records of this table', 'error')
+          return true
+        }
         s.confirm(`Delete ${s.meta?.tables?.[table]?.label ?? table} ${args[0]}?`, () => s.run(s.client!.remove(table, args[0]), () => { history.record(s, changeEvent(s, 'Deleted', table, args[0])); s.flash(`deleted ${table} ${args[0]}`) }))
         return true
       default:

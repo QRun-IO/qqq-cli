@@ -5,8 +5,8 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ChoiceError, FormSession } from '../forms/form-session.js'
-import type { FieldMeta } from '../forms/fields.js'
+import { ChoiceError, FormInputError, FormSession } from '../forms/form-session.js'
+import { editableFieldNames, notEditableMessage, type FieldMeta } from '../forms/fields.js'
 
 const fields: FieldMeta[] = [
   { name: 'label', label: 'Label', type: 'STRING', isRequired: true },
@@ -94,4 +94,47 @@ test('promptOrder puts dependencies before dependents whatever the form order', 
   const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: [fields[3]!, fields[2]!, fields[0]!, fields[1]!], exclude: ['label'] })
   assert.deepEqual(s.promptOrder(), ['countryId', 'stateId', 'cityId'])
   assert.deepEqual(s.promptOrder(['cityId', 'countryId']), ['countryId', 'cityId'])
+})
+
+const locked: FieldMeta[] = [
+  { name: 'id', label: 'Id', type: 'INTEGER', isEditable: false },
+  { name: 'name', label: 'Name', type: 'STRING' },
+  { name: 'status', label: 'Status', type: 'STRING', isEditable: false, defaultValue: 'NEW' },
+  { name: 'countryId', label: 'Country', type: 'INTEGER', possibleValueSourceName: 'country' },
+  { name: 'regionCode', label: 'Region Code', type: 'STRING', isEditable: false, possibleValueSourceDependsOn: ['countryId'] },
+  { name: 'stateId', label: 'State', type: 'INTEGER', possibleValueSourceName: 'countryState', possibleValueSourceDependsOn: ['countryId'] },
+  { name: 'secret', label: 'Secret', type: 'STRING', isHidden: true },
+]
+
+test('a field that is not editable cannot be set: one message names it and says the server sets it', async () => {
+  const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked })
+  await assert.rejects(s.set('status', 'SHIPPED'), (e: unknown) => e instanceof FormInputError && e.message === 'Status (status) is not editable: its value is set by the server')
+  assert.equal(notEditableMessage({ name: 'status', label: 'Status' }), 'Status (status) is not editable: its value is set by the server')
+  assert.equal(notEditableMessage({ name: 'status' }), 'status is not editable: its value is set by the server')
+  assert.equal(s.values.status, 'NEW', 'the refused value is not kept')
+})
+
+test('what a form submits never has a field that is not editable, whatever a default or the initial values supply', async () => {
+  const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, initialValues: { id: 7, name: 'Rex', regionCode: 'US-MO' } })
+  assert.equal(s.values.status, 'NEW', 'the default is there to show')
+  await s.set('name', 'Max')
+  assert.deepEqual(s.submission(), { name: 'Max' })
+  assert.deepEqual(s.editable.map((f) => f.name), ['name', 'countryId', 'stateId'])
+  assert.equal(s.isReadOnly('status'), true)
+  assert.equal(s.isReadOnly('name'), false)
+  assert.deepEqual(editableFieldNames(Object.fromEntries(locked.map((f) => [f.name, f]))), ['name', 'countryId', 'stateId'])
+})
+
+test('a field the form does not ask for (the generated key on create) is read-only too', () => {
+  const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: [{ name: 'id', label: 'Id', type: 'INTEGER' }, { name: 'name', label: 'Name', type: 'STRING' }], exclude: ['id'] })
+  assert.equal(s.isReadOnly('id'), true)
+  assert.equal(s.isReadOnly('name'), false)
+})
+
+test('changing a dependency clears its editable dependents only: one that is not editable keeps its value and is not reported', async () => {
+  const s = new FormSession({ baseUrl: 'http://h', fetch: fakeFetch, scope: { table: 't' }, fields: locked, initialValues: { id: 7, countryId: 1, regionCode: 'US-MO', stateId: 2 } })
+  const change = await s.set('countryId', 'Canada')
+  assert.deepEqual(change.cleared, ['stateId'])
+  assert.equal(s.values.regionCode, 'US-MO')
+  assert.equal(s.values.stateId, null)
 })

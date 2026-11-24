@@ -5,7 +5,7 @@
 
 /** Opening screens: the one place that knows which screen shows what. */
 
-import type { FieldValues, QueryFilter, ResultCursor } from '@qrun-io/qqq-core'
+import { tablePermits, type FieldValues, type QueryFilter, type ResultCursor } from '@qrun-io/qqq-core'
 import type { AppTreeNode } from './client'
 import { AppHomeScreen } from './screens/app-home'
 import { FormScreen, type FormOptions } from './screens/form'
@@ -35,15 +35,10 @@ function known(store: AppStore, kind: 'tables' | 'processes' | 'apps', name: str
 }
 
 type TableOp = 'insert' | 'edit' | 'delete'
-const CAPABILITY: Record<TableOp, string> = { insert: 'TABLE_INSERT', edit: 'TABLE_UPDATE', delete: 'TABLE_DELETE' }
-const PERMISSION: Record<TableOp, 'insertPermission' | 'editPermission' | 'deletePermission'> = { insert: 'insertPermission', edit: 'editPermission', delete: 'deletePermission' }
 
-/** Whether the user may insert, edit or delete in a table: its permission flag and (when listed) its capabilities. */
+/** Whether the user may insert, edit or delete in a table: its permission flag and (when listed) its capabilities (the kernel's rule, shared with the CLI). */
 export function permits(meta: { insertPermission?: boolean; editPermission?: boolean; deletePermission?: boolean; capabilities?: string[] } | undefined, op: TableOp): boolean {
-  if (!meta) return true
-  if (meta[PERMISSION[op]] === false) return false
-  if (Array.isArray(meta.capabilities) && meta.capabilities.length && !meta.capabilities.includes(CAPABILITY[op])) return false
-  return true
+  return tablePermits(meta as Record<string, unknown> | undefined, op)
 }
 
 export function openTable(store: AppStore, table: string, filter?: QueryFilter): void {

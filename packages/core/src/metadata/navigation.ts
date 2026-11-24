@@ -103,14 +103,41 @@ export type TableAction = 'read' | 'insert' | 'edit' | 'delete'
 const PERMISSION_FIELD: Record<TableAction, string> = { read: 'readPermission', insert: 'insertPermission', edit: 'editPermission', delete: 'deletePermission' }
 const ACTION_TEXT: Record<TableAction, string> = { read: 'view', insert: 'create records in', edit: 'edit records in', delete: 'delete records from' }
 
+/** The capability a write needs (the table's metadata lists the ones it has). */
+const WRITE_CAPABILITY: Partial<Record<TableAction, string>> = { insert: 'TABLE_INSERT', edit: 'TABLE_UPDATE', delete: 'TABLE_DELETE' }
+/** What the server answers (403) for a write the table does not take; said here before any request. */
+const NO_CAPABILITY_TEXT: Partial<Record<TableAction, (label: string) => string>> = {
+  insert: (label) => `Records cannot be added to ${label}.`,
+  edit: (label) => `Records of ${label} cannot be changed.`,
+  delete: (label) => `Records of ${label} cannot be deleted.`,
+}
+
+/**
+ * Whether a table takes an insert, an update or a delete at all: when its metadata lists its
+ * capabilities, the write's capability must be among them. Metadata without the list, or with an
+ * empty one (an older server, a hand-written document), does not rule a write out.
+ */
+export function tableTakesWrite(table: J | undefined, action: TableAction): boolean {
+  const capability = WRITE_CAPABILITY[action]
+  if (!table || !capability || !Array.isArray(table.capabilities) || table.capabilities.length === 0) return true
+  return (table.capabilities as unknown[]).includes(capability)
+}
+
 /**
  * Why a table refuses an action, from its metadata (a table the user may not use but whose deny
- * behavior is DISABLED is listed with its permissions false), or undefined when it is allowed.
- * Copying a record needs insert permission.
+ * behavior is DISABLED is listed with its permissions false; a table without the capability for a
+ * write does not take it from anyone), or undefined when it is allowed. Copying a record needs
+ * insert permission.
  */
 export function deniedTableReason(table: J, action: TableAction): string | undefined {
-  if (table[PERMISSION_FIELD[action]] !== false) return undefined
-  return `You do not have permission to ${ACTION_TEXT[action]} ${String(table.label ?? table.name)}.`
+  if (table[PERMISSION_FIELD[action]] === false) return `You do not have permission to ${ACTION_TEXT[action]} ${String(table.label ?? table.name)}.`
+  if (!tableTakesWrite(table, action)) return NO_CAPABILITY_TEXT[action]!(String(table.label ?? table.name))
+  return undefined
+}
+
+/** Whether a person may insert, edit or delete in a table: the permission and the capability. */
+export function tablePermits(table: J | undefined, action: TableAction): boolean {
+  return !table || deniedTableReason(table, action) === undefined
 }
 
 /** Why a process refuses to run (DISABLED: listed with hasPermission false), or undefined. */

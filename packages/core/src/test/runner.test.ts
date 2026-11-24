@@ -269,3 +269,12 @@ test('stepFiles: a file the provider chooses during the run goes with that step 
   assert.deepEqual(parts, ['a.csv:x,y'])
   assert.deepEqual(Object.keys(stepFiles), [], 'taken once sent')
 })
+
+test('a bulk edit step offers the fields a person may change: one that is not editable, or that the server turned so, is left out', () => {
+  const step: ProcessStep = {
+    name: 'edit', components: [{ type: 'BULK_EDIT_FORM' }],
+    formFields: [{ name: 'id', label: 'Id', type: 'INTEGER', isEditable: false }, { name: 'name', label: 'Name', type: 'STRING' }, { name: 'status', label: 'Status', type: 'STRING', isEditable: false }, { name: 'note', label: 'Note', type: 'STRING' }],
+  }
+  assert.deepEqual(inputFields(step, { type: 'COMPLETE', processUUID: 'x' }).map((f) => f.name), ['name', 'note'])
+  assert.deepEqual(inputFields(step, { type: 'COMPLETE', processUUID: 'x', processMetaDataAdjustment: { updatedFields: { note: { name: 'note', label: 'Note', type: 'STRING', isEditable: false } } } }).map((f) => f.name), ['name'])
+})

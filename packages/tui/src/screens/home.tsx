@@ -17,7 +17,7 @@ import type { AppTreeNode } from '../client'
 import type { Key } from '../keys'
 import { Zone } from '../mouse/zone'
 import { charOf, isPrintable } from '../keys'
-import { openApp, openForm, openProcess, openRecord, openTable } from '../nav'
+import { openApp, openForm, openProcess, openRecord, openTable, permits } from '../nav'
 import { ChoiceOverlay } from '../overlays/basic'
 import type { AppStore } from '../store'
 import { glyphs, isAscii, theme } from '../theme'
@@ -179,7 +179,7 @@ export class HomeScreen implements Screen {
         const procs: AppTreeNode[] = []
         const walk = (nodes: AppTreeNode[]) => {
           for (const n of nodes) {
-            if (n.type === 'TABLE' && tables.length < 6 && (meta?.tables?.[n.name] as { insertPermission?: boolean } | undefined)?.insertPermission) tables.push(n)
+            if (n.type === 'TABLE' && tables.length < 6 && (meta?.tables?.[n.name] as { insertPermission?: boolean } | undefined)?.insertPermission && permits(meta?.tables?.[n.name] as never, 'insert')) tables.push(n)
             else if (n.type === 'PROCESS' && procs.length < 4 && (meta?.processes?.[n.name] as { hasPermission?: boolean } | undefined)?.hasPermission !== false) procs.push(n)
             if (n.children && (tables.length < 6 || procs.length < 4)) walk(n.children)
           }

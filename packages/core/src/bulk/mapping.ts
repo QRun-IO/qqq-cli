@@ -15,7 +15,7 @@
  * label to a column (header name or letter), a default value, or a column with value mappings.
  */
 
-import type { FieldMeta } from '../forms/fields.js'
+import { notEditableMessage, type FieldMeta } from '../forms/fields.js'
 import { decodeEntities } from '../render/text.js'
 
 /** A table (and its child tables) a bulk load can fill: the `tableStructure` process value. */
@@ -391,7 +391,7 @@ export interface MappingDocument {
  * profile's mapping). Values in `values` and defaults stay as written; labels are resolved to ids
  * when the load runs.
  */
-export function parseMappingDocument(doc: unknown, structure: BulkLoadTableStructure, file: FileDescription): BulkMapping {
+export function parseMappingDocument(doc: unknown, structure: BulkLoadTableStructure, file: FileDescription, tableFields?: Record<string, FieldMeta>): BulkMapping {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new BulkMappingError('A mapping document is an object with fields (and optionally layout, hasHeaderRow, keyFields)')
   const raw = doc as Record<string, unknown>
   if (Array.isArray(raw.fieldList)) {
@@ -410,7 +410,9 @@ export function parseMappingDocument(doc: unknown, structure: BulkLoadTableStruc
     const { field: base, wideIndex } = splitProfileName(key.trim())
     const target = all.find((f) => f.name === base) ?? all.find((f) => f.label.toLowerCase() === base.toLowerCase())
     if (!target) {
-      problems.push(`${key}: no such field (${all.map((f) => f.name).join(', ')})`)
+      // the structure lists the fields a load may set: a field of the table that is not editable is named as that
+      const known = Object.values(tableFields ?? {}).find((f) => f.name === base || String(f.label ?? '').toLowerCase() === base.toLowerCase())
+      problems.push(known && known.isEditable === false ? `${key}: ${notEditableMessage(known)}` : `${key}: no such field (${all.map((f) => f.name).join(', ')})`)
       continue
     }
     const name = wideIndex !== undefined ? `${target.name},${wideIndex}` : target.name

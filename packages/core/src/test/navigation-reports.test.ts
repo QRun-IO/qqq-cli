@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { appHome, findNavigationTargets, homePage, listReports, navigationTargets } from '../metadata/navigation.js'
+import { appHome, deniedTableReason, findNavigationTargets, homePage, listReports, navigationTargets, tablePermits, tableTakesWrite } from '../metadata/navigation.js'
 import { buildPivot, findSavedReport, readSavedReport, reportFormat, reportRunPlan, savedReportFilterValues, shareScope } from '../reports/reports.js'
 
 const metaData = {
@@ -57,4 +57,30 @@ test('saved reports: read, find, filter values, pivot definitions, share scopes'
   assert.equal(shareScope('read-only'), 'READ_ONLY')
   assert.equal(shareScope('Read and Edit'), 'READ_WRITE')
   assert.throws(() => shareScope('admin'))
+})
+
+test('a table without the capability for a write does not take it: the reason is the sentence the server answers with', () => {
+  const ledger = { name: 'ledger', label: 'Ledger', readPermission: true, insertPermission: true, editPermission: true, deletePermission: true, capabilities: ['TABLE_QUERY', 'TABLE_GET', 'TABLE_COUNT'] }
+  assert.equal(tableTakesWrite(ledger, 'insert'), false)
+  assert.equal(tableTakesWrite(ledger, 'read'), true)
+  assert.equal(deniedTableReason(ledger, 'insert'), 'Records cannot be added to Ledger.')
+  assert.equal(deniedTableReason(ledger, 'edit'), 'Records of Ledger cannot be changed.')
+  assert.equal(deniedTableReason(ledger, 'delete'), 'Records of Ledger cannot be deleted.')
+  assert.equal(deniedTableReason(ledger, 'read'), undefined)
+  // each write by itself
+  const noDelete = { ...ledger, capabilities: [...ledger.capabilities, 'TABLE_INSERT', 'TABLE_UPDATE'] }
+  assert.equal(deniedTableReason(noDelete, 'insert'), undefined)
+  assert.equal(deniedTableReason(noDelete, 'edit'), undefined)
+  assert.equal(deniedTableReason(noDelete, 'delete'), 'Records of Ledger cannot be deleted.')
+  assert.equal(tablePermits(noDelete, 'delete'), false)
+  assert.equal(tablePermits(noDelete, 'edit'), true)
+  // a permission that is off is still said first, and metadata without the list rules nothing out
+  assert.equal(deniedTableReason({ ...ledger, insertPermission: false }, 'insert'), 'You do not have permission to create records in Ledger.')
+  assert.equal(deniedTableReason({ name: 'old', label: 'Old' }, 'delete'), undefined)
+  assert.equal(tablePermits(undefined, 'insert'), true)
+})
+
+test('an empty capability list is no list: it rules no write out', () => {
+  assert.equal(tableTakesWrite({ name: 'x', label: 'X', capabilities: [] }, 'insert'), true)
+  assert.equal(deniedTableReason({ name: 'x', label: 'X', capabilities: [] }, 'delete'), undefined)
 })

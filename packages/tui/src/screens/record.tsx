@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { exportFileName, FormSession, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, type DynamicFormPayload, ResultCursor, associationGroups, childFilter, exposedJoins, formatSize, helpEntryText, selectHelpContent, planJoins, readViewSettings, withJoinFields, readChildRows, relatedRecordTarget, saveDownload, widgetAssociation, valueText, widgetToBlocks, writeViewSettings, type AssociationGroup, type FieldMeta, type TagEntry, type QueryRecord, type RenderBlock, type TableMetaLike } from '@qrun-io/qqq-core'
+import { exportFileName, FormSession, notEditableMessage, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, type DynamicFormPayload, ResultCursor, associationGroups, childFilter, exposedJoins, formatSize, helpEntryText, selectHelpContent, planJoins, readViewSettings, withJoinFields, readChildRows, relatedRecordTarget, saveDownload, widgetAssociation, valueText, widgetToBlocks, writeViewSettings, type AssociationGroup, type FieldMeta, type TagEntry, type QueryRecord, type RenderBlock, type TableMetaLike } from '@qrun-io/qqq-core'
 import { openShareDialog, shareState } from '../overlays/share'
 import { FieldsFormScreen } from './fields-form'
 import { WidgetView } from '../widget-view'
@@ -196,10 +196,17 @@ export class RecordScreen implements Screen {
   /** Section widgets' raw payloads (a dynamicForm is edited from its payload). */
   widgetPayloads = new Map<string, unknown>()
 
+  /** The record field a dynamicForm widget saves into that is not editable (the form is then not offered for editing), or undefined. */
+  dynamicFormLocked(payload: DynamicFormPayload): FieldMetaData | undefined {
+    return Object.keys(dynamicFormSubmission(payload, {})).map((n) => this.meta?.fields?.[n]).find((f) => f && f.isEditable === false)
+  }
+
   /** Edits a dynamicForm widget's fields: required checked, saved in the record field it names (JSON) or as record fields. */
   editDynamicForm(widgetName: string): void {
     const payload = this.widgetPayloads.get(widgetName) as DynamicFormPayload | undefined
     if (!payload) return
+    const locked = this.dynamicFormLocked(payload)
+    if (locked) return this.store.flash(notEditableMessage(locked), 'error')
     const fields = dynamicFormFields(payload)
     if (!fields.length) return this.store.flash(payload.noFieldsMessage ?? 'this form has no fields', 'error')
     const c = this.store.client!
@@ -225,7 +232,7 @@ export class RecordScreen implements Screen {
       const rec = this.record
       const view = new WidgetView(this.store, name, {
         params: { id: String(this.primaryKey ?? '') },
-        record: { tableName: this.tableName, primaryKey: String(this.primaryKey ?? ''), values: rec?.values as Record<string, unknown> | undefined, displayValues: rec?.displayValues as Record<string, unknown> | undefined, fields: Object.fromEntries(Object.entries(this.meta?.fields ?? {}).map(([k, f]) => [k, { label: f.label }])), editable: (this.meta as { editPermission?: boolean } | undefined)?.editPermission !== false, refresh: () => this.refresh() },
+        record: { tableName: this.tableName, primaryKey: String(this.primaryKey ?? ''), values: rec?.values as Record<string, unknown> | undefined, displayValues: rec?.displayValues as Record<string, unknown> | undefined, fields: Object.fromEntries(Object.entries(this.meta?.fields ?? {}).map(([k, f]) => [k, { label: f.label }])), editable: permits(this.meta as never, 'edit'), refresh: () => this.refresh() },
         onChange: () => {
           if (view.data) this.widgetPayloads.set(name, view.data)
           this.widgets.set(name, view.error ? { error: view.error } : view.blocks ?? [])
@@ -427,7 +434,7 @@ export class RecordScreen implements Screen {
     else if ('error' in w) rows.push({ text: `  ${w.error}`, fg: t.err })
     else rows.push(...blockLines(w.filter((b) => b.kind !== 'heading'), inner - 2).map((l, k) => ({ ...prefixLine(l, '  '), ...(l.href || l.trusted ? { key: `wl:${s.name}:${k}`, action: () => followLine(this.store, l) } : {}) })))
     const payload = this.widgetPayloads.get(wname) as { type?: string } | undefined
-    if (payload && (payload.type ?? (this.store.meta?.widgets as Record<string, { type?: string }> | undefined)?.[wname]?.type) === 'dynamicForm' && (meta as { editPermission?: boolean }).editPermission !== false) {
+    if (payload && (payload.type ?? (this.store.meta?.widgets as Record<string, { type?: string }> | undefined)?.[wname]?.type) === 'dynamicForm' && permits(meta as never, 'edit') && !this.dynamicFormLocked(payload as DynamicFormPayload)) {
       rows.push({ text: `  ${g.pointer} Edit these fields`, fg: t.acc, key: `dyn:${wname}`, action: () => this.editDynamicForm(wname) })
     }
     const height = Math.max(rows.length, this.widgetHeights.get(wname) ?? 0)
@@ -537,7 +544,24 @@ export class RecordScreen implements Screen {
     openRecord(this.store, group.table, String(records[index]?.values?.[child.primaryKeyField] ?? ''), { cursor, label: records[index]?.recordLabel })
   }
 
+  /**
+   * Why a child cannot be added from this record, or undefined: its table takes no new records from
+   * this user, or the field that links it to its parent is not editable (the parent's key is sent as
+   * an ordinary value of the new record, and the server sets that field itself).
+   */
+  newChildRefusal(group: AssociationGroup): string | undefined {
+    const child = this.childMeta.get(group.table)
+    if (!permits((child ?? this.store.meta?.tables?.[group.table]) as never, 'insert')) return `you may not create records in ${child?.label ?? group.label}`
+    for (const j of group.association.join?.joinOns ?? []) {
+      const field = child?.fields?.[j.rightField]
+      if (field && field.isEditable === false) return `${notEditableMessage(field)}, so a new ${child?.label ?? group.label} cannot be linked to this record here`
+    }
+    return undefined
+  }
+
   newChild(group: AssociationGroup): void {
+    const refusal = this.newChildRefusal(group)
+    if (refusal) return this.store.flash(refusal, 'error')
     const values = Object.fromEntries((group.association.join?.joinOns ?? []).map((j) => [j.rightField, (group.parent as QueryRecord).values?.[j.leftField]]))
     openForm(this.store, group.table, { mode: 'create', initial: values })
   }
@@ -712,7 +736,7 @@ export class RecordScreen implements Screen {
   }
 
   fkeys(): FKeyLabels {
-    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: null, 7: this.currentAssociation() ? 'NewChild' : !permits(this.meta as never, 'insert') ? null : 'New', 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
+    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: null, 7: this.currentAssociation() ? (this.newChildRefusal(this.currentAssociation()!) ? null : 'NewChild') : !permits(this.meta as never, 'insert') ? null : 'New', 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
   }
 
   onKey(key: Key): boolean {
@@ -797,7 +821,7 @@ export class RecordScreen implements Screen {
           }
         }
       }
-      out.push({ section: 'Context', label: `New ${group.label} for this record`, key: 'F7', run: () => this.newChild(group) })
+      out.push({ section: 'Context', label: `New ${group.label} for this record`, key: 'F7', disabled: this.newChildRefusal(group), run: () => this.newChild(group) })
       out.push({ section: 'Context', label: `Query all ${group.label} of this record`, run: () => import('../nav').then((n) => n.openTable(this.store, group.table, this.childFilterOf(group))) })
     }
     const tableNames = Object.keys(this.store.meta?.tables ?? {})

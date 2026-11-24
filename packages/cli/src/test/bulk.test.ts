@@ -171,6 +171,23 @@ describe('bulk commands against a stub server', () => {
     assert.match(r.stderr, /First Name: choose a column or give a default value/)
   })
 
+  test('a load cannot map a column, a default or a mapping document onto a field that is not editable', async () => {
+    const sentence = /Id \(id\) is not editable: its value is set by the server/
+    const before = server.seen.filter((s) => s.path.endsWith('/step/fileMapping')).length
+    const column = await qqq(['table', 'bulk-insert', 'person', '--file', join(dir, 'p.csv'), '--column', 'id=First', '--column', 'firstName=First', '--column', 'lastName=Last', '--quiet', '--yes'])
+    assert.equal(column.code, 2)
+    assert.match(column.stderr, sentence)
+    const byDefault = await qqq(['table', 'bulk-insert', 'person', '--file', join(dir, 'p.csv'), '--default', 'Id=7', '--column', 'firstName=First', '--column', 'lastName=Last', '--quiet', '--yes'])
+    assert.equal(byDefault.code, 2)
+    assert.match(byDefault.stderr, sentence)
+    writeFileSync(join(dir, 'with-id.yaml'), 'fields:\n  id: First\n  firstName: First\n  lastName: Last\n')
+    const document = await qqq(['table', 'bulk-insert', 'person', '--file', join(dir, 'p.csv'), '--mapping', join(dir, 'with-id.yaml'), '--quiet', '--yes'])
+    assert.equal(document.code, 2)
+    assert.match(document.stderr, sentence)
+    // the mapping was never sent
+    assert.equal(server.seen.filter((s) => s.path.endsWith('/step/fileMapping')).length, before)
+  })
+
   test('--template saves the template the instructions link to', async () => {
     const out = join(dir, 't.csv')
     const r = await qqq(['table', 'bulk-insert', 'person', '--template', 'flat', '--out', out])

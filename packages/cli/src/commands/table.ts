@@ -5,7 +5,7 @@
 
 import { basename } from 'node:path'
 import type { Command } from 'commander'
-import { exportFileName, deniedTableReason, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, readViewSettings, writeViewSettings, type DynamicFormPayload, withJoinFields, AssociationError, FilterLabelError, resolveFilterLabels, associationJoin, buildFilter, columnStatsAvailability, combineWithQuickSearch, computeColumnStats, computeLoadedColumnStats, type LoadedColumnStats, copyRecordValues, defaultJoinColumns, exposedJoins, fieldLabel, filterDateTimesToUtc, findRecordByKey, findSavedView, FormInputError, FormSession, gotoKeys, isGotoKey, JoinError, joinFieldNames, listSavedViews, listTableVariants, parentLinkValues, planJoins, printFilter, quickSearchFields, quickSearchFilter, relatedRecordTarget, resolveField, runColumnStats, safeFileName, saveDownload, SavedViewError, savedViewProcesses, variantBody, variantParam, viewToQuery, type ExposedJoin, type FieldMeta, type QueryFilter, type QueryJoin, type RecordLike, type TableMetaLike } from '@qrun-io/qqq-core'
+import { exportFileName, deniedTableReason, notEditableMessage, tableTakesWrite, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, readViewSettings, writeViewSettings, type DynamicFormPayload, withJoinFields, AssociationError, FilterLabelError, resolveFilterLabels, associationJoin, buildFilter, columnStatsAvailability, combineWithQuickSearch, computeColumnStats, computeLoadedColumnStats, type LoadedColumnStats, copyRecordValues, defaultJoinColumns, exposedJoins, fieldLabel, filterDateTimesToUtc, findRecordByKey, findSavedView, FormInputError, FormSession, gotoKeys, isGotoKey, JoinError, joinFieldNames, listSavedViews, listTableVariants, parentLinkValues, planJoins, printFilter, quickSearchFields, quickSearchFilter, relatedRecordTarget, resolveField, runColumnStats, safeFileName, saveDownload, SavedViewError, savedViewProcesses, variantBody, variantParam, viewToQuery, type ExposedJoin, type FieldMeta, type QueryFilter, type QueryJoin, type RecordLike, type TableMetaLike } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { promptForm } from '../prompt.js'
 import { authenticatedFetch } from '../session.js'
@@ -166,7 +166,8 @@ export function registerTable(program: Command, ctx: () => Context): void {
         visit(app, new Set([options.app]))
         tables = tables.filter((t) => names.has(t.name))
       }
-      const rows = tables.map((t) => ({ name: t.name, label: t.label, insert: t.insertPermission ? 'yes' : '', edit: t.editPermission ? 'yes' : '', delete: t.deletePermission ? 'yes' : '', note: deniedTableReason(t, 'read') ?? '' }))
+      // a write is offered when the user has the permission and the table takes that write at all (its capability)
+      const rows = tables.map((t) => ({ name: t.name, label: t.label, insert: t.insertPermission && tableTakesWrite(t, 'insert') ? 'yes' : '', edit: t.editPermission && tableTakesWrite(t, 'edit') ? 'yes' : '', delete: t.deletePermission && tableTakesWrite(t, 'delete') ? 'yes' : '', note: deniedTableReason(t, 'read') ?? '' }))
         .sort((a, b) => String(a.label).localeCompare(String(b.label)))
       const disabled = rows.some((r) => r.note)
       c.print({ data: rows, columns: ['name', 'label', 'insert', 'edit', 'delete', ...(disabled ? ['note'] : [])] })
@@ -302,6 +303,8 @@ export function registerTable(program: Command, ctx: () => Context): void {
       const problems = session.validate()
       if (Object.keys(problems).length) validationError(session, problems)
       const body = dynamicFormSubmission(payload, session.values)
+      // the form's values are saved in record fields the widget names: none of them may be one the server sets
+      refuseNotEditable((meta.fields ?? {}) as Record<string, FieldMeta>, Object.keys(body))
       await c.unwrap(c.client.PATCH('/qqq/v1/table/{tableName}/{primaryKey}', { params: { path: { tableName: name, primaryKey } }, body: body as never }))
       c.print({ data: body, rows: fields.map((f) => ({ field: f.label, value: session.values[f.name] ?? '' })), columns: ['field', 'value'], footer: `saved in ${Object.keys(body).join(', ')} of ${meta.label} ${primaryKey}` })
     })
@@ -503,12 +506,24 @@ export function registerTable(program: Command, ctx: () => Context): void {
     throw new UiApiError(400, { code: 'BAD_REQUEST', message: 'Validation failed before sending', fieldErrors: Object.entries(problems).map(([field, message]) => ({ field, message: `${session.fields[field]?.label ?? field} ${message}` })) })
   }
 
-  /** `--upload field=path` pairs as files, checked against the table's fields. */
+  /**
+   * Refuses, before anything is sent, a write that names a field that is not editable: the same
+   * sentence whether the name came from --set, --input-json, --upload, --editor, --parent or a widget.
+   */
+  function refuseNotEditable(fields: Record<string, FieldMeta | undefined>, names: Iterable<string>): void {
+    for (const name of names) {
+      const field = fields[name]
+      if (field && field.isEditable === false) throw new UsageError(notEditableMessage(field))
+    }
+  }
+
+  /** `--upload field=path` pairs as files, checked against the table's fields (a file field that is not editable takes no file). */
   function readUploads(meta: Json, pairs: string[] | undefined): Record<string, File> {
     const out: Record<string, File> = {}
     const fields = (meta.fields ?? {}) as Record<string, Json>
     for (const [field, path] of Object.entries(parsePairs(pairs, '--upload'))) {
       if (!fields[field]) throw new UsageError(`No field "${field}" in ${String(meta.name)}`)
+      refuseNotEditable(fields as Record<string, FieldMeta>, [field])
       const bytes = readFileArg(path, `--upload ${field}`)
       out[field] = new File([bytes as BlobPart], basename(path))
     }
@@ -526,14 +541,14 @@ export function registerTable(program: Command, ctx: () => Context): void {
   }
 
   table.command('create <table>')
-    .description('Insert a record from --set name=value pairs or --input-json; -i prompts for the rest. Possible-value fields take a label or an id.')
-    .option('-s, --set <name=value...>', 'field values')
-    .option('--input-json <json|file|->', 'the whole record as a JSON object of field values')
-    .option('-i, --interactive', 'prompt for fields on the terminal')
+    .description('Insert a record from --set name=value pairs or --input-json; -i prompts for the rest. Possible-value fields take a label or an id. Only editable fields take a value (`qqq table describe <table>` lists them): the server sets the others.')
+    .option('-s, --set <name=value...>', 'values of editable fields')
+    .option('--input-json <json|file|->', 'the record as a JSON object of editable field values')
+    .option('-i, --interactive', 'prompt for the editable fields on the terminal')
     .option('--generate-input-skeleton', 'print an empty JSON object with the editable fields and stop')
-    .option('--parent <table=primaryKey>', 'create a child record linked to this parent (through the parent table\'s association)')
+    .option('--parent <table=primaryKey>', 'create a child record linked to this parent (through the parent table\'s association; the linking field must be editable)')
     .option('--association <name>', 'with --parent: the association, when the parent has several to this table')
-    .option('-u, --upload <field=path...>', 'a file for a file field (sent as multipart/form-data)')
+    .option('-u, --upload <field=path...>', 'a file for an editable file field (sent as multipart/form-data)')
     .option(...VARIANT_OPTION)
     .action(async (name: string, options: { set?: string[]; inputJson?: string; interactive?: boolean; generateInputSkeleton?: boolean; parent?: string; association?: string; upload?: string[]; variant?: string }) => {
       const c = ctx()
@@ -564,6 +579,8 @@ export function registerTable(program: Command, ctx: () => Context): void {
           throw error
         }
         for (const [field, value] of Object.entries(link.values)) {
+          // the parent's key is sent as an ordinary value of the child: a linking field the server sets cannot take it
+          if (fields[field]?.isEditable === false) throw new UsageError(`--parent ${options.parent}: ${notEditableMessage(fields[field]!)}, so ${String(meta.label ?? name)} records cannot be given a parent when they are created`)
           if (given[field] !== undefined && String(given[field]) !== String(value)) throw new UsageError(`--set ${field}=${String(given[field])} contradicts --parent ${options.parent} (${field} is ${String(value)})`)
           given[field] = String(value)
         }
@@ -572,6 +589,8 @@ export function registerTable(program: Command, ctx: () => Context): void {
       if (!Object.keys(given).length && !Object.keys(uploads).length && !options.interactive) throw new UsageError('Give field values with --set name=value or --input-json, or prompt with -i.')
       const variant = await chooseVariant(c, meta, options.variant, { write: true })
       const session = await fillForm(c, meta, name, given, options)
+      // a field the form's adjuster turned not editable after it was given is refused too, not dropped in silence
+      refuseNotEditable(session.fields, [...Object.keys(given), ...Object.keys(uploads)])
       const problems = session.validate(Object.keys(uploads).length ? Object.keys(session.fields).filter((n) => !uploads[n]) : undefined)
       if (Object.keys(problems).length) validationError(session, problems)
       const result = Object.keys(uploads).length
@@ -584,7 +603,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
 
   table.command('copy <table> <primaryKey>')
     .description('Copy a record: its values prefill a new record (primary key, non-editable and file fields dropped), --set changes some, and it is inserted as a separate record.')
-    .option('-s, --set <name=value...>', 'values to change in the copy')
+    .option('-s, --set <name=value...>', 'values of editable fields to change in the copy')
     .option('-i, --interactive', 'prompt for every editable field, the copied values shown')
     .option('--dry-run', 'print the values the copy would insert and stop')
     .option(...VARIANT_OPTION)
@@ -616,13 +635,13 @@ export function registerTable(program: Command, ctx: () => Context): void {
     })
 
   table.command('update <table> <primaryKey>')
-    .description('Update fields of a record from --set name=value pairs or --input-json; -i prompts with the current values.')
-    .option('-s, --set <name=value...>', 'field values (an empty value clears the field)')
-    .option('--input-json <json|file|->', 'field values as a JSON object')
+    .description('Update fields of a record from --set name=value pairs or --input-json; -i prompts with the current values. Only editable fields take a value (`qqq table describe <table>` lists them): the server sets the others.')
+    .option('-s, --set <name=value...>', 'values of editable fields (an empty value clears the field)')
+    .option('--input-json <json|file|->', 'editable field values as a JSON object')
     .option('-i, --interactive', 'prompt for every editable field, current values shown')
     .option('--expected-version <v>', 'optimistic locking: fail when the record changed')
-    .option('-u, --upload <field=path...>', 'replace a file field with this file (multipart/form-data); --set field= removes the file')
-    .option('-e, --editor <field...>', 'edit these fields\' current values in $VISUAL / $EDITOR (HTML and code fields as source)')
+    .option('-u, --upload <field=path...>', 'replace an editable file field with this file (multipart/form-data); --set field= removes the file')
+    .option('-e, --editor <field...>', 'edit these editable fields\' current values in $VISUAL / $EDITOR (HTML and code fields as source)')
     .option(...VARIANT_OPTION)
     .action(async (name: string, primaryKey: string, options: { set?: string[]; inputJson?: string; interactive?: boolean; expectedVersion?: string; upload?: string[]; editor?: string[]; variant?: string }) => {
       const c = ctx()
@@ -639,7 +658,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
       for (const field of options.editor ?? []) {
         const f = ((meta.fields ?? {}) as Record<string, FieldMeta>)[field]
         if (!f) throw new UsageError(`--editor ${field}: not a field of ${meta.label}`)
-        if (f.isEditable === false) throw new UsageError(`--editor ${field}: ${f.label} cannot be edited`)
+        if (f.isEditable === false) throw new UsageError(notEditableMessage(f))
         if (!process.stdin.isTTY) throw new UsageError('--editor needs a terminal; give the value with --set or --input-json.')
         const before = initial[field] === null || initial[field] === undefined ? '' : String(initial[field])
         const edited = editText(before, `${name}-${primaryKey}-${field}.${editorExtension(f)}`)
@@ -655,6 +674,8 @@ export function registerTable(program: Command, ctx: () => Context): void {
         c.note('Nothing changed.')
         return
       }
+      // what is sent is what was named or changed, and never a field the server sets
+      refuseNotEditable(session.fields, [...touched, ...Object.keys(uploads)])
       const problems = session.validate(touched)
       if (Object.keys(problems).length) validationError(session, problems)
       const values = Object.fromEntries(touched.map((n) => [n, session.values[n] ?? null]))
