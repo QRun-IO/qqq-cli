@@ -374,3 +374,175 @@ export async function createSession(baseUrl: string, request: ManageSessionReque
   if (!sessionUUID) throw new Error('manageSession returned neither a uuid nor a sessionUUID cookie')
   return { sessionUUID, values: body.values ?? {} }
 }
+
+/*
+ * Server-Mediated Terminal Login: the server runs the provider sign-in in the user's browser and
+ * hands a terminal client a server session. The client needs no provider settings (no
+ * nativeClientId): it starts a login with a PKCE challenge, shows the verification URL and code,
+ * and polls with the verifier until the user approves in the browser. Advertised by the
+ * `terminalLogin` feature in GET /qqq/v1/version.
+ */
+
+/** What to show the user while a terminal login waits for approval in the browser. */
+export interface TerminalLoginPrompt {
+  /** The address to open, on the server origin the client connected to. */
+  verificationUrl: string
+  /** The code to confirm in the browser (XXXX-XXXX). */
+  userCode: string
+  /** Seconds until the login expires. */
+  expiresIn: number
+}
+
+/** The server session a terminal login produced. */
+export interface TerminalLoginResult {
+  /** The server's authentication type (OAUTH2, AUTH_0, ...). */
+  authType: string
+  sessionUUID: string
+  user?: Record<string, unknown>
+}
+
+/** Options for {@link terminalSignIn}. */
+export interface TerminalSignInOptions {
+  fetch?: typeof fetch
+  /** Aborting cancels the wait (Esc, Ctrl+C). */
+  signal?: AbortSignal
+  /** For tests: waits between polls. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** Which client asks: qqq-cli or qqq-tui (shown on the approval page). */
+  clientName?: string
+  /** The machine the client runs on (shown on the approval page); defaults to the host name. */
+  clientHost?: string
+  /** The X-QQQ-Client header value; defaults to the client name. */
+  clientChannel?: string
+}
+
+/**
+ * True when the server offers Server-Mediated Terminal Login (`terminalLogin` in the features of
+ * GET /qqq/v1/version). An unreachable or older server answers false.
+ */
+export async function serverSupportsTerminalLogin(baseUrl: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const response = await fetchImpl(new URL('/qqq/v1/version', baseUrl), { headers: { Accept: 'application/json' } })
+    if (!response.ok) return false
+    const body = await response.json() as { features?: unknown }
+    return Array.isArray(body.features) && body.features.includes('terminalLogin')
+  } catch {
+    return false
+  }
+}
+
+function cancelled(): Error {
+  return new Error('Sign-in cancelled')
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelled())
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(cancelled())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function postJson(fetchImpl: typeof fetch, url: URL, body: unknown, channel: string, signal?: AbortSignal): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-QQQ-Client': channel },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (error) {
+    if (signal?.aborted) throw cancelled()
+    throw error
+  }
+  let parsed: Record<string, unknown> = {}
+  try {
+    parsed = await response.json() as Record<string, unknown>
+  } catch {
+    parsed = {}
+  }
+  return { ok: response.ok, status: response.status, body: parsed }
+}
+
+function httpFailure(what: string, result: { status: number; body: Record<string, unknown> }): Error {
+  const message = result.body.message ?? result.body.error
+  return new Error(`${what} failed: HTTP ${result.status}${message ? ` ${String(message)}` : ''}`)
+}
+
+/**
+ * Signs in with Server-Mediated Terminal Login: POST /qqq/v1/terminalLogin with a PKCE (S256)
+ * challenge, show the verification URL and code through `onPrompt`, then POST
+ * /qqq/v1/terminalLogin/poll with the verifier until the user approves (or denies, or the login
+ * expires, or `signal` aborts).
+ *
+ * @param baseUrl - The server origin the user connected to; the verification path is resolved against it.
+ * @param onPrompt - Shows the verification URL and code to the user (and may open the browser).
+ * @param options - Fetch, abort signal, client name, host and channel, sleep (tests).
+ * @returns The server session.
+ */
+export async function terminalSignIn(
+  baseUrl: string,
+  onPrompt: (prompt: TerminalLoginPrompt) => void | Promise<void>,
+  options: TerminalSignInOptions = {},
+): Promise<TerminalLoginResult> {
+  const fetchImpl = options.fetch ?? fetch
+  const sleep = options.sleep ?? abortableSleep
+  const clientName = options.clientName ?? 'qqq-cli'
+  const channel = options.clientChannel ?? clientName
+  let clientHost = options.clientHost
+  if (clientHost === undefined) {
+    try {
+      clientHost = (await import('node:os')).hostname()
+    } catch {
+      clientHost = ''
+    }
+  }
+  if (options.signal?.aborted) throw cancelled()
+  const pkce = await createPkce()
+
+  const start = await postJson(fetchImpl, new URL('/qqq/v1/terminalLogin', baseUrl), { codeChallenge: pkce.challenge, codeChallengeMethod: 'S256', clientName, clientHost }, channel, options.signal)
+  if (!start.ok) throw httpFailure('Starting the terminal sign-in', start)
+  const pollToken = typeof start.body.pollToken === 'string' ? start.body.pollToken : undefined
+  if (!pollToken) throw new Error('The server started no terminal sign-in (no pollToken)')
+  const path = typeof start.body.verificationPath === 'string' && start.body.verificationPath ? start.body.verificationPath : undefined
+  const verificationUrl = path ? new URL(path, baseUrl).toString() : typeof start.body.verificationUrl === 'string' ? start.body.verificationUrl : undefined
+  if (!verificationUrl) throw new Error('The server gave no verification URL for the terminal sign-in')
+  const expiresIn = Number(start.body.expiresIn ?? 600)
+  let interval = Math.max(1, Number(start.body.interval ?? 5))
+  const deadline = Date.now() + expiresIn * 1000
+
+  await onPrompt({ verificationUrl, userCode: String(start.body.userCode ?? ''), expiresIn })
+
+  while (Date.now() < deadline) {
+    await sleep(interval * 1000, options.signal)
+    if (options.signal?.aborted) throw cancelled()
+    const poll = await postJson(fetchImpl, new URL('/qqq/v1/terminalLogin/poll', baseUrl), { pollToken, codeVerifier: pkce.verifier }, channel, options.signal)
+    if (!poll.ok) throw httpFailure('Terminal sign-in', poll)
+    const status = String(poll.body.status ?? '').toUpperCase()
+    if (status === 'PENDING') {
+      if (Number(poll.body.interval) > 0) interval = Number(poll.body.interval)
+      continue
+    }
+    if (status === 'APPROVED') {
+      const sessionUUID = typeof poll.body.sessionUUID === 'string' ? poll.body.sessionUUID : undefined
+      if (!sessionUUID) throw new Error('The terminal sign-in was approved but the server returned no sessionUUID')
+      const user = poll.body.user && typeof poll.body.user === 'object' ? poll.body.user as Record<string, unknown> : undefined
+      return { authType: String(poll.body.authType ?? ''), sessionUUID, user }
+    }
+    if (status === 'DENIED') throw new Error('Sign-in was denied in the browser')
+    if (status === 'EXPIRED') throw new Error('The sign-in code expired; sign in again')
+    throw new Error(`Terminal sign-in failed: unexpected status "${String(poll.body.status)}"`)
+  }
+  throw new Error('The sign-in code expired; sign in again')
+}

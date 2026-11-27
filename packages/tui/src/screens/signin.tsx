@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { UiApiError, decodeJwtClaims, deviceSignIn, getAuthenticationMetaData, getNativeSignInConfig } from '@qrun-io/qqq-ui-api-client'
+import { UiApiError, decodeJwtClaims, deviceSignIn, getAuthenticationMetaData, getNativeSignInConfig, serverSupportsTerminalLogin, terminalSignIn } from '@qrun-io/qqq-ui-api-client'
 import { PasswordRefusedError, loginFetch, profileNameForServer, readConfig, readLogin, shortNameOf, signInWithPassword, signInWithSession, touchProfile, writeLogin, type SecretStore } from '@qrun-io/qqq-core'
 import { TUI_CHANNEL, TuiClient } from '../client'
 import type { Key } from '../keys'
@@ -87,7 +87,11 @@ export class NeedsSignIn extends Error {
   }
 }
 
-/** The sign-in screen: pick a profile (or a new server); MOCK/anonymous get a session, OAuth2 uses the device flow. */
+/**
+ * The sign-in screen: pick a profile (or a new server); MOCK/anonymous get a session; OAUTH2 and
+ * AUTH_0 approve in the browser (Server-Mediated Terminal Login) when the server offers it, else
+ * use the provider (device flow, browser with PKCE); TABLE_BASED asks for a password.
+ */
 export class SignInScreen implements Screen {
   readonly kind = 'signin'
   readonly id = 'signin'
@@ -204,6 +208,10 @@ export class SignInScreen implements Screen {
       await signInWithSession(secrets, target, type, TUI_CHANNEL, this.deps.fetch)
       return
     }
+    if ((type === 'OAUTH2' || type === 'AUTH_0') && !this.nativeSignInRequested(target, auth.values) && await serverSupportsTerminalLogin(target.server, this.deps.fetch)) {
+      await this.terminalSignIn(target, type)
+      return
+    }
     if (type === 'AUTH_0') {
       const { auth0SignIn, auth0Values } = await import('../auth0')
       const values = auth0Values(auth.values as Record<string, unknown> | undefined)
@@ -273,6 +281,42 @@ export class SignInScreen implements Screen {
     throw new Error(`unknown authentication type "${auth.type}"`)
   }
 
+  /**
+   * True when the provider sign-in was asked for explicitly: QQQ_UI_SIGN_IN=device|browser, or the
+   * profile's sign-in mode when the server has a native client to use it with.
+   */
+  private nativeSignInRequested(target: Target, values: Record<string, unknown> | undefined): boolean {
+    const env = process.env.QQQ_UI_SIGN_IN
+    if (env === 'device' || env === 'browser') return true
+    const mode = readConfig().profiles[target.name]?.authMode
+    return (mode === 'device' || mode === 'browser') && typeof values?.nativeClientId === 'string' && values.nativeClientId !== ''
+  }
+
+  /**
+   * Server-Mediated Terminal Login: the server runs the provider sign-in in the browser; this shows
+   * the URL and code (it works the same on a desktop and over SSH), opens the browser unless
+   * QQQ_UI_NO_BROWSER=1, polls until approved (Esc cancels) and keeps the server session.
+   */
+  private async terminalSignIn(target: Target, type: string): Promise<void> {
+    this.abort = new AbortController()
+    this.status = 'starting the sign-in…'
+    this.store.bump()
+    const tick = setInterval(() => this.store.bump(), 1000)
+    ;(tick as { unref?: () => void }).unref?.()
+    try {
+      const result = await terminalSignIn(target.server, (prompt) => {
+        this.device = { url: prompt.verificationUrl, code: prompt.userCode, expires: Date.now() + prompt.expiresIn * 1000 }
+        this.status = 'waiting for approval in the browser…'
+        if (process.env.QQQ_UI_NO_BROWSER !== '1') void import('@qrun-io/qqq-cli/browser-login').then(({ openInBrowser }) => openInBrowser(prompt.verificationUrl)).catch(() => undefined)
+        this.store.bump()
+      }, { fetch: this.deps.fetch, signal: this.abort.signal, clientName: 'qqq-tui', clientChannel: TUI_CHANNEL })
+      await writeLogin(this.deps.secrets(), target, { kind: 'session', authType: result.authType || type, sessionUUID: result.sessionUUID, user: result.user ?? {}, createdAt: new Date().toISOString() })
+    } finally {
+      clearInterval(tick)
+      this.abort = undefined
+    }
+  }
+
   onKey(key: Key): boolean {
     if (key.name === 'escape') {
       if (this.abort) {
@@ -298,7 +342,7 @@ export class SignInScreen implements Screen {
       extra.push(<text flexShrink={0} wrapMode="none" key="d2" fg={t.fg}><strong>{pad(`   ${this.device.url}`, width - 2)}</strong></text>)
       extra.push(<text flexShrink={0} wrapMode="none" key="d3" fg={t.acc}>{pad(' and confirm the code:', width - 2)}</text>)
       extra.push(<text flexShrink={0} wrapMode="none" key="d4" fg={t.acc2}><strong>{pad(`   ${this.device.code}`, width - 2)}</strong></text>)
-      extra.push(<text flexShrink={0} wrapMode="none" key="d5" fg={t.dim}>{pad(` the code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, width - 2)}</text>)
+      extra.push(<text flexShrink={0} wrapMode="none" key="d5" fg={t.dim}>{pad(` the code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}${this.abort ? ' · Esc cancels' : ''}`, width - 2)}</text>)
     }
     const listHeight = Math.max(3, height - 3 - extra.length - 1)
     return (

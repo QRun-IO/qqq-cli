@@ -4,21 +4,21 @@
  */
 
 import type { Command } from 'commander'
-import { UiApiError, createSession, decodeJwtClaims, deviceSignIn, endSessionUrl, getAuthenticationMetaData, revokeToken } from '@qrun-io/qqq-ui-api-client'
+import { UiApiError, createSession, decodeJwtClaims, deviceSignIn, endSessionUrl, getAuthenticationMetaData, revokeToken, serverSupportsTerminalLogin, terminalSignIn } from '@qrun-io/qqq-ui-api-client'
 import { browserSignIn, openInBrowser } from '../browser-login.js'
 import type { Context } from '../context.js'
 import { UsageError } from '../context.js'
 import { ask, askHidden } from '../prompt.js'
-import { PasswordSignInError, signInWithPasswordCookie } from '@qrun-io/qqq-core'
+import { PasswordRefusedError, PasswordSignInError, passwordSession, signInWithPasswordCookie, type StoredLogin } from '@qrun-io/qqq-core'
 import { CLIENT_CHANNEL, currentToken, getLogin, nativeConfig, removeLogin, saveLogin, secretStoreKind } from '../session.js'
 import type { Json } from './shared.js'
 
 export function registerAuth(program: Command, ctx: () => Context): void {
   program.command('login')
-    .description('Sign in. OAUTH2 and AUTH_0 servers use the device-authorization grant (or --browser: authorization code with PKCE on a loopback redirect); MOCK and FULLY_ANONYMOUS servers get a server session; TABLE_BASED servers ask for a username and password.')
-    .option('--device', 'force the device-authorization grant')
-    .option('--browser', 'sign in in the browser: authorization code + PKCE, redirect to http://127.0.0.1:{port}/callback')
-    .option('--no-open', 'with --browser, print the URL instead of opening the browser')
+    .description('Sign in. OAUTH2 and AUTH_0 servers: approve the sign-in in your browser - the CLI shows a URL and a code, opens the browser, and keeps the server session it is given (no client setup; works over SSH). Servers without terminal login, or --device / --browser, use the provider directly (device-authorization grant, or authorization code with PKCE on a loopback redirect). MOCK and FULLY_ANONYMOUS servers get a server session; TABLE_BASED servers ask for a username and password.')
+    .option('--device', 'OAUTH2/AUTH_0: use the provider device-authorization grant directly (needs the server native client)')
+    .option('--browser', 'OAUTH2/AUTH_0: use the provider in the browser directly: authorization code + PKCE, redirect to http://127.0.0.1:{port}/callback')
+    .option('--no-open', 'print the sign-in URL instead of opening the browser (browser approval and --browser)')
     .option('--port <n>', 'with --browser, the loopback port (default: any free port)')
     .option('--redirect-host <host>', 'with --browser, 127.0.0.1 (default) or localhost, as the provider registered it')
     .option('-u, --username <name>', 'TABLE_BASED servers: the username (the password is asked for, or read from QQQ_PASSWORD)')
@@ -63,19 +63,56 @@ export function registerAuth(program: Command, ctx: () => Context): void {
         }
         const password = process.env.QQQ_PASSWORD ?? (process.stdin.isTTY ? await askHidden('Password: ') : undefined)
         if (!password) throw new UsageError('No password: run on a terminal to be asked, or set QQQ_PASSWORD.')
-        let sessionId: string
+        // manageSession with HTTP Basic (UI-API-CLIENTS.md section 7, as the TUI); a server without it (404/405) gets the legacy sessionId cookie
+        let login: StoredLogin & { kind: 'session' }
         try {
-          ({ sessionId } = await signInWithPasswordCookie(origin, username, password, CLIENT_CHANNEL))
+          login = await passwordSession(origin, username, password, CLIENT_CHANNEL)
         } catch (error) {
           // one message for a wrong password or an unknown user; nothing is stored
-          if (error instanceof PasswordSignInError) throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: error.message })
-          throw error
+          if (error instanceof PasswordRefusedError) throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: error.message })
+          if (!(error instanceof Error && /HTTP 40[45]\b/.test(error.message))) throw error
+          let sessionId: string
+          try {
+            ({ sessionId } = await signInWithPasswordCookie(origin, username, password, CLIENT_CHANNEL))
+          } catch (cookieError) {
+            if (cookieError instanceof PasswordSignInError) throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: cookieError.message })
+            throw cookieError
+          }
+          login = { kind: 'session', authType: type, sessionUUID: sessionId, cookieName: 'sessionId', user: {}, createdAt: new Date().toISOString() }
         }
-        await saveLogin(t, { kind: 'session', authType: type, sessionUUID: sessionId, cookieName: 'sessionId', user: { username }, createdAt: new Date().toISOString() }, { moveProfile: true })
+        await saveLogin(t, { ...login, authType: type, user: { username, ...login.user } }, { moveProfile: true })
         c.note(`Signed in to ${origin} as ${username} (table-based authentication) as profile "${t.name}"; the session is kept in the ${secretStoreKind()}, the password is not.`)
         return
       }
       if (!options.device && type !== 'OAUTH2' && type !== 'AUTH_0') throw new UsageError(`Unknown authentication type "${auth.type}"; this CLI knows OAUTH2, AUTH_0, TABLE_BASED, MOCK and FULLY_ANONYMOUS.`)
+      if (!options.device && !options.browser && await serverSupportsTerminalLogin(origin)) {
+        // Server-Mediated Terminal Login: the server runs the provider sign-in in the browser and hands back a session
+        const abort = new AbortController()
+        const onSigint = () => abort.abort()
+        process.once('SIGINT', onSigint)
+        let result: Awaited<ReturnType<typeof terminalSignIn>>
+        try {
+          result = await terminalSignIn(origin, (prompt) => {
+            c.note(`To sign in to ${origin}${options.open ? ' (opening your browser)' : ''}, open:\n\n  ${prompt.verificationUrl}\n`)
+            c.note(`and confirm the code ${prompt.userCode} (it expires in ${Math.max(1, Math.round(prompt.expiresIn / 60))} minutes).`)
+            c.note('Waiting for approval... (Ctrl+C cancels)')
+            if (options.open) openInBrowser(prompt.verificationUrl)
+          }, { clientName: 'qqq-cli', clientChannel: CLIENT_CHANNEL, signal: abort.signal })
+        } catch (error) {
+          // a denied, expired or cancelled sign-in is an authentication failure (exit 3); nothing was saved
+          throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: error instanceof Error ? error.message : String(error) })
+        } finally {
+          process.removeListener('SIGINT', onSigint)
+        }
+        // the server must accept the new session before the sign-in counts
+        const check = await fetch(new URL('/qqq/v1/metaData', origin), { headers: { Cookie: `sessionUUID=${result.sessionUUID}`, 'X-QQQ-Client': CLIENT_CHANNEL, Accept: 'application/json' } })
+        if (check.status === 401 || check.status === 403) throw new UiApiError(check.status, await check.json().catch(() => ({ message: `the server refused the new session (HTTP ${check.status})` })))
+        const user = result.user ?? {}
+        await saveLogin(t, { kind: 'session', authType: result.authType || type, sessionUUID: result.sessionUUID, user, createdAt: new Date().toISOString() }, { moveProfile: true })
+        const who = user.email ?? user.username ?? user.name ?? user.displayName
+        c.note(`Signed in to ${origin}${who ? ` as ${String(who)}` : ''} (profile "${t.name}", browser approval; the server session is kept in the ${secretStoreKind()}).`)
+        return
+      }
       const config = await nativeConfig(origin)
       const tokens = await (options.browser
         ? browserSignIn(config, { port: options.port ? Number(options.port) : undefined, host: options.redirectHost as '127.0.0.1' | 'localhost' | undefined, open: options.open, note: (text) => c.note(text) })

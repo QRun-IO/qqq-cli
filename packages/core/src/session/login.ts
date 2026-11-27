@@ -36,8 +36,9 @@ export function sessionCookieHeader(login: { sessionUUID: string; cookieName?: S
 export class PasswordSignInError extends Error {}
 
 /**
- * Signs in to a TABLE_BASED server with a username and password (the CLI's way; the TUI uses
- * {@link signInWithPassword} over manageSession): one request with HTTP Basic
+ * Signs in to a TABLE_BASED server with a username and password the legacy way (the CLI's
+ * fallback when a server has no manageSession; both heads use {@link signInWithPassword} /
+ * {@link passwordSession} over manageSession first): one request with HTTP Basic
  * credentials (the server's TableBasedAuthenticationModule checks the password hash, inserts a
  * session and answers with a `sessionId` cookie), then the session is sent as that cookie. No
  * password is kept. A refused sign-in throws {@link PasswordSignInError} with the server's message.
@@ -101,19 +102,28 @@ export class PasswordRefusedError extends Error {}
  * a {@link PasswordRefusedError} and nothing is kept.
  */
 export async function signInWithPassword(store: SecretStore, target: Pick<ResolvedProfile, 'name' | 'server'>, username: string, password: string, clientChannel: string, fetchImpl: typeof fetch = fetch): Promise<StoredLogin & { kind: 'session' }> {
+  const login = await passwordSession(target.server, username, password, clientChannel, fetchImpl)
+  await writeLogin(store, target, login)
+  return login
+}
+
+/**
+ * The TABLE_BASED session of {@link signInWithPassword} without keeping it: POST manageSession
+ * with HTTP Basic credentials. A 401 is a {@link PasswordRefusedError}; other failures (a server
+ * without manageSession answers 404 or 405) throw the `manageSession failed: HTTP nnn` error.
+ */
+export async function passwordSession(baseUrl: string, username: string, password: string, clientChannel: string, fetchImpl: typeof fetch = fetch): Promise<StoredLogin & { kind: 'session' }> {
   if (username.includes(':')) throw new PasswordRefusedError('A username cannot contain a colon.')
   const basic = Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
   const withBasic: typeof fetch = (input, init) => fetchImpl(input, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), Authorization: `Basic ${basic}` } })
   let session: Awaited<ReturnType<typeof createSession>>
   try {
-    session = await createSession(target.server, {}, clientChannel, withBasic)
+    session = await createSession(baseUrl, {}, clientChannel, withBasic)
   } catch (error) {
     if (error instanceof Error && /HTTP 401/.test(error.message)) throw new PasswordRefusedError('The username or password was not accepted.')
     throw error
   }
-  const login = { kind: 'session' as const, authType: 'TABLE_BASED', sessionUUID: session.sessionUUID, user: (session.values.user ?? {}) as Record<string, unknown>, createdAt: new Date().toISOString() }
-  await writeLogin(store, target, login)
-  return login
+  return { kind: 'session' as const, authType: 'TABLE_BASED', sessionUUID: session.sessionUUID, user: (session.values.user ?? {}) as Record<string, unknown>, createdAt: new Date().toISOString() }
 }
 
 export interface LoginFetchOptions {

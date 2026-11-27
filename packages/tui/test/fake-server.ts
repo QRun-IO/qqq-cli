@@ -5,6 +5,7 @@
 
 /** A fake UI API server for in-memory TUI tests: a person table with pets, a contingent address form, a process. */
 
+import { createHash } from 'node:crypto'
 import { accRoute } from './fake-acc'
 import { collabRoute, fakeExtensions } from './fake-collab'
 import { bulkProcessesMeta, bulkRoute } from './fake-bulk'
@@ -89,6 +90,11 @@ export interface FakeAuth {
   sessions: Set<string>
   /** values of the authentication metadata (OAUTH2: nativeClientId, baseUrl). */
   values?: Record<string, unknown>
+  /**
+   * Server-Mediated Terminal Login: when set, /version lists `terminalLogin` and the poll answers
+   * come from `polls` in order (the last repeats); `starts` and `pollBodies` record what was sent.
+   */
+  terminalLogin?: { polls: Array<Record<string, unknown>>; starts: Array<Record<string, unknown>>; pollBodies: Array<Record<string, unknown>>; clients: string[] }
 }
 
 /** A fetch answering the operations the TUI uses. */
@@ -123,6 +129,22 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
         const uuid = `s-${auth.sessions.size + 1}`
         auth.sessions.add(uuid)
         return json({ uuid, values: { user: { name: 'Tester', email: 'auth0@fake.test' } } })
+      }
+      const tl = auth.terminalLogin
+      if (tl && path === '/version') return json({ apiVersion: '1.8.0', features: ['metaData', 'tables', 'processes', 'terminalLogin'], extensions: [...fakeExtensions] })
+      if (tl && path === '/terminalLogin' && request.method === 'POST') {
+        tl.starts.push(body as Record<string, unknown>)
+        tl.clients.push(request.headers.get('x-qqq-client') ?? '')
+        return json({ pollToken: 'pt-1', userCode: 'TUIX-CODE', verificationPath: '/terminal-login?code=TUIX-CODE', verificationUrl: 'http://internal.invalid/terminal-login', expiresIn: 300, interval: 1 })
+      }
+      if (tl && path === '/terminalLogin/poll' && request.method === 'POST') {
+        const sent = body as Record<string, unknown>
+        tl.pollBodies.push(sent)
+        const challenge = createHash('sha256').update(String(sent.codeVerifier)).digest('base64url')
+        if (sent.pollToken !== 'pt-1' || challenge !== tl.starts.at(-1)?.codeChallenge) return json({ message: 'PKCE verification failed' }, 400)
+        const answer = tl.polls[Math.min(tl.pollBodies.length - 1, tl.polls.length - 1)]!
+        if (answer.status === 'APPROVED') auth.sessions.add(String(answer.sessionUUID))
+        return json(answer)
       }
       if (path === '/logout') {
         const uuid = /sessionUUID=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]
