@@ -4,7 +4,7 @@
  */
 
 /**
- * Security rows the sample cannot exercise, against a stub: TABLE_BASED sign-in (username and
+ * Security rows the sample cannot exercise, against a stub: legacy TABLE_BASED sign-in (no manageSession; username and
  * password over HTTP Basic, the sessionId cookie, refusal, expiry, logout) and DISABLED tables
  * and processes (listed with the reason, refused before any request).
  */
@@ -68,7 +68,9 @@ describe('TABLE_BASED sign-in and DISABLED objects against a stub', () => {
     const sent = stub.requests.filter((q) => q.path === '/table/order/count').at(-1)!
     assert.match(String(sent.headers.cookie), /sessionId=sess-1/)
     assert.equal(sent.headers.authorization, undefined)
-    assert.ok(!stub.requests.some((q) => q.path !== '/metaData' && String(q.headers.authorization ?? '').startsWith('Basic')))
+    // manageSession is tried first (this legacy server answers 404), then the sessionId cookie sign-in
+    assert.ok(stub.requests.some((q) => q.path === '/manageSession'))
+    assert.ok(!stub.requests.some((q) => q.path !== '/metaData' && q.path !== '/manageSession' && String(q.headers.authorization ?? '').startsWith('Basic')))
   })
 
   test('DISABLED objects are listed with the reason and refused before any request', async () => {

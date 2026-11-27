@@ -120,8 +120,8 @@ an entry cannot be re-run). `QQQ_HISTORY=off` stops recording.
 
 | Server authentication | What `qqq login` does |
 |---|---|
-| OAUTH2, AUTH_0 | OAuth2 device-authorization grant (RFC 8628); `--browser` uses the authorization code with PKCE on a loopback redirect. Tokens are refreshed before they expire; `qqq logout --provider-logout` revokes them at the provider. |
-| TABLE_BASED | `--username <user>`; the password is asked for, or read from `QQQ_PASSWORD`. |
+| OAUTH2, AUTH_0 | Approval in the browser (Server-Mediated Terminal Login, when `GET /qqq/v1/version` lists the `terminalLogin` feature): `qqq login` prints a URL and a code (`XXXX-XXXX`), opens the browser (`--no-open` only prints), waits for you to approve (Ctrl+C cancels) and keeps the server session it is given. No client setup, and it works over SSH. `qqq logout` ends the session. Servers without `terminalLogin`, and `--device` / `--browser`, use the provider directly: the device-authorization grant (RFC 8628) or the authorization code with PKCE on a loopback redirect (needs the server's `nativeClientId`); those tokens are refreshed before they expire and `qqq logout --provider-logout` revokes them at the provider. |
+| TABLE_BASED | `--username <user>`; the password is asked for, or read from `QQQ_PASSWORD`, and sent once to `POST /qqq/v1/manageSession` (HTTP Basic); a server without `manageSession` gets the legacy `sessionId` cookie sign-in. |
 | MOCK, FULLY_ANONYMOUS | a server session from `POST /qqq/v1/manageSession`. |
 
 Sign-ins are stored per profile in the OS keyring (macOS Keychain, Secret Service on Linux, DPAPI on

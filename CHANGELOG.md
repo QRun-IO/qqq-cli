@@ -5,7 +5,13 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+### Added
+
+- **Zero-config sign-in for OAUTH2 and AUTH_0 servers (Server-Mediated Terminal Login).** When the server lists `terminalLogin` in `GET /qqq/v1/version` features, `qqq login` and the `qqq ui` sign-in screen start a login with `POST /qqq/v1/terminalLogin` (a PKCE S256 challenge, the client name and host), show the verification URL (resolved on the origin you connected to) and the code `XXXX-XXXX`, open the browser (`--no-open`, `QQQ_UI_NO_BROWSER=1` only show it), poll `POST /qqq/v1/terminalLogin/poll` with the verifier until you approve (Ctrl+C or Esc cancels; denied and expired are reported) and keep the server session. No `nativeClientId` is needed and it works the same over SSH. `--device` / `--browser` (CLI) and `QQQ_UI_SIGN_IN=device|browser` or a profile sign-in mode with a native client (TUI) still use the provider directly; servers without `terminalLogin` fall back as before. Client library: `serverSupportsTerminalLogin`, `terminalSignIn`, `TerminalLoginPrompt`, `TerminalLoginResult`.
+
 ### Changed
+
+- **`qqq login` on TABLE_BASED servers uses `POST /qqq/v1/manageSession`** with HTTP Basic credentials (UI-API-CLIENTS.md section 7, as `qqq ui` already did) and keeps the `sessionUUID` session; a server without `manageSession` (404/405) gets the legacy `sessionId` cookie sign-in. Kernel: `passwordSession`.
 
 - TypeScript 5.8.3 to 6.0.3 and `@types/node` 22.15.3 to 26.6.6 across the workspace, `packages/tui` and `packages/tui-spike`. TypeScript 6 no longer loads every `@types/*` package implicitly, so `tsconfig.base.json` now lists `"types": ["node"]`; `@types/node` 26 no longer accepts an `undefined` assertion message, so one conformance test passes a real fallback message. TypeScript 7 is not adopted yet: `openapi-typescript` 7.13.0 (the client generator, peer `typescript ^5.x`) calls the TypeScript JS API (`ts.factory`), which the native 7 compiler does not provide. No behaviour change.
 
