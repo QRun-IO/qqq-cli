@@ -663,13 +663,17 @@ export function registerTable(program: Command, ctx: () => Context): void {
         if (!process.stdin.isTTY) throw new UsageError('--editor needs a terminal; give the value with --set or --input-json.')
         const before = initial[field] === null || initial[field] === undefined ? '' : String(initial[field])
         const edited = editText(before, `${name}-${primaryKey}-${field}.${editorExtension(f)}`)
-        given[field] = before.endsWith('\n') ? edited : edited.replace(/\n$/, '')
+        given[field] = before.endsWith('\n') ? edited : edited.replace(/\r?\n$/, '')
       }
       const cleared = new Set<string>()
       const session = await fillForm(c, meta, name, given, { interactive: false }, initial, undefined, cleared)
       if (options.interactive) await promptForm(session, { skipSet: false })
       // a changed dependency clears its dependents (a new state clears the city): they are sent too
-      const touched = options.interactive ? session.editable.map((f) => f.name).filter((n) => String(session.values[n] ?? '') !== String(initial[n] ?? '')) : [...Object.keys(given), ...cleared]
+      const sameValue = (a: unknown, b: unknown) => {
+        if ((a && typeof a === 'object') || (b && typeof b === 'object')) return JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+        return String(a ?? '') === String(b ?? '')
+      }
+      const touched = options.interactive ? session.editable.map((f) => f.name).filter((n) => !sameValue(session.values[n], initial[n])) : [...Object.keys(given), ...cleared]
       if (cleared.size && !options.interactive) c.note(`note: cleared ${[...cleared].map((n) => session.fields[n]?.label ?? n).join(', ')} (depends on a changed field)`)
       if (!touched.length && !Object.keys(uploads).length) {
         c.note('Nothing changed.')

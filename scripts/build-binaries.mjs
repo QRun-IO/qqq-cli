@@ -144,21 +144,26 @@ let names = args.host ? [hostTarget()] : args.targets ?? Object.keys(TARGETS)
 if (args.musl && !args.targets) names = [...names, ...Object.keys(MUSL_TARGETS)]
 for (const name of names) if (!all[name]) fail(`unknown target ${name} (known: ${Object.keys(all).join(', ')})`)
 
-const bun = spawnSync('bun', ['--version'], { encoding: 'utf8' })
+const bunCmd = process.env.QQQ_BUN ?? 'bun'
+const bunShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bunCmd)
+const bun = spawnSync(bunCmd, ['--version'], { encoding: 'utf8', shell: bunShell })
 if (bun.status !== 0) fail('bun is not on the PATH (https://bun.sh); it is only needed to build binaries')
 const version = cliVersion()
 const sha = gitSha()
 const spec = checkOperationsIndex()
 console.log(`qqq ${version} (${sha}), bun ${bun.stdout.trim()}, UI API document ${spec.apiVersion} with ${spec.operations} operations`)
 
-if (args.build) run('npm', ['run', 'build', '--silent'], { shell: process.platform === 'win32' })
+if (args.build) {
+  if (process.platform === 'win32') run(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm run build --silent'])
+  else run('npm', ['run', 'build', '--silent'])
+}
 for (const entry of ['packages/ui-api-client/dist/index.js', 'packages/core/dist/index.js', 'packages/cli/dist/main.js']) {
   if (!existsSync(join(root, entry))) fail(`${entry} is missing; run npm run build`)
 }
 
 if (args.tui) {
   // the TUI's own dependencies, with OpenTUI's native package for every platform
-  run('bun', ['install', '--frozen-lockfile', '--os=*', '--cpu=*'], { cwd: join(root, 'packages/tui'), stdio: ['ignore', 'ignore', 'inherit'] })
+  run(bunCmd, ['install', '--frozen-lockfile', '--os=*', '--cpu=*'], { cwd: join(root, 'packages/tui'), stdio: ['ignore', 'ignore', 'inherit'], shell: bunShell })
   for (const name of names) {
     const native = join(root, 'packages/tui/node_modules/@opentui', OPENTUI_NATIVE[name])
     if (!existsSync(native)) fail(`OpenTUI's native package @opentui/${OPENTUI_NATIVE[name]} is missing for ${name}`)
@@ -176,14 +181,14 @@ for (const name of names) {
     '--define=QQQ_BUILD_UI=true',
     ...(name.startsWith('linux') ? [`--define=process.env.OPENTUI_LIBC=${JSON.stringify(name.endsWith('-musl') ? 'musl' : 'glibc')}`] : []),
   ]
-  run('bun', [
+  run(bunCmd, [
     'build', args.tui ? 'scripts/binary-with-tui.ts' : 'packages/cli/dist/main.js',
     '--compile', `--target=${all[name]}`, `--outfile=${outfile}`,
     '--minify-syntax', '--minify-whitespace', '--sourcemap',
     `--define=QQQ_BUILD_SHA=${JSON.stringify(sha)}`,
     `--define=QQQ_BUILD_TARGET=${JSON.stringify(name)}`,
     ...tuiDefines,
-  ], { stdio: ['ignore', 'ignore', 'inherit'] })
+  ], { stdio: ['ignore', 'ignore', 'inherit'], shell: bunShell })
   // bun writes the source map beside the binary; keep it out of the release files (dist/qqq-*)
   if (existsSync(`${outfile}.map`)) {
     mkdirSync(join(outDir, 'sourcemaps'), { recursive: true })

@@ -4,11 +4,10 @@
  */
 
 import type { Command } from 'commander'
-import { exportFileName, DeveloperError, blocksToText, callTableApi, testScript, findAssociatedScript, getRecordDeveloper, getScriptLogs, getScriptRevisionFiles, getTableApiDocument, listDeveloperPanels, listTableApis, panelToBlocks, pickRevision, safeFileName, saveDownload, scriptText, storeScript } from '@qrun-io/qqq-core'
-import { UsageError, type Context } from '../context.js'
+import { exportFileName, DeveloperError, blocksToText, callTableApi, testScript, findAssociatedScript, getRecordDeveloper, getScriptLogs, getScriptRevisionFiles, getTableApiDocument, listDeveloperPanels, listTableApis, panelToBlocks, pickRevision, safeFileName, scriptText, storeScript } from '@qrun-io/qqq-core'
+import { EXIT, UsageError, type Context } from '../context.js'
 import { authenticatedFetch } from '../session.js'
-import { editText, parsePairs, readJson, type Json } from './shared.js'
-import { readFileSync } from 'node:fs'
+import { editText, parsePairs, readFileArg, readJson, writeDownload, type Json } from './shared.js'
 
 const values = (record: unknown): Json => (((record as Json | undefined)?.values ?? {}) as Json)
 
@@ -35,17 +34,13 @@ export function registerDeveloper(program: Command, ctx: () => Context): void {
 
   table.command('api-doc <table> <api> <version>')
     .description("A table's OpenAPI document in one API version, saved as JSON.")
-    .option('--out <file>', 'output file, or - for stdout (default: <table>-<api>-<version>.json, never overwriting)')
+    .option('-o, --out <file>', 'output file, or - for stdout (default: <table>-<api>-<version>.json, never overwriting)')
     .action(async (name: string, api: string, version: string, options: { out?: string }) => {
       const c = ctx()
       const document = await getTableApiDocument(c.server, authenticatedFetch(c.target), name, api, version)
       const text = JSON.stringify(document, null, 2) + '\n'
-      if (options.out === '-') {
-        process.stdout.write(text)
-        return
-      }
-      const written = saveDownload(options.out ?? exportFileName(`${name}-${api}-${version}`, 'json'), new TextEncoder().encode(text), { explicit: Boolean(options.out) })
-      c.note(`wrote ${written} (${text.length} bytes)`)
+      const written = writeDownload(options.out, exportFileName(`${name}-${api}-${version}`, 'json'), new TextEncoder().encode(text))
+      if (written) c.note(`wrote ${written} (${text.length} bytes)`)
     })
 
   table.command('api-call <table> <api> <version> <method> [path]')
@@ -63,7 +58,12 @@ export function registerDeveloper(program: Command, ctx: () => Context): void {
       const result = await callTableApi(c.server, fetchImpl, api, version, method, path ?? name, { query: parsePairs(options.param, '--param'), body: options.bodyJson !== undefined ? readJson(options.bodyJson, '--body-json') : undefined })
       c.note(`${method.toUpperCase()} ${api.path.replace(/\/+$/, '')}/${version}/${(path ?? name).replace(/^\/+/, '')}: HTTP ${result.status}`)
       c.print({ data: result.data })
-      if (result.status >= 400) process.exitCode = result.status === 401 || result.status === 403 ? 3 : result.status === 404 ? 5 : result.status >= 500 ? 70 : 6
+      if (result.status >= 400) {
+        process.exitCode = result.status === 401 || result.status === 403 ? EXIT.auth
+          : result.status === 404 ? EXIT.notFound
+            : result.status === 429 || result.status === 502 || result.status === 503 || result.status === 504 ? EXIT.transient
+              : result.status >= 500 ? EXIT.unexpected : EXIT.validation
+      }
     })
 
   table.command('developer <table> <primaryKey>')
@@ -112,7 +112,7 @@ export function registerDeveloper(program: Command, ctx: () => Context): void {
       if (!revision) throw new UsageError(`${name} ${primaryKey} has no ${field} script yet; \`qqq script store\` creates one.`)
       const files = await getScriptRevisionFiles(c.server, fetchImpl, String(values(revision).id))
       const text = scriptText(revision, files)
-      if (c.format === 'json' || c.format === 'yaml') {
+      if (c.format === 'json' || c.format === 'yaml' || c.options.query) {
         c.print({ data: { revision: values(revision), files } })
         return
       }
@@ -133,7 +133,7 @@ export function registerDeveloper(program: Command, ctx: () => Context): void {
       const found = await guard(async () => findAssociatedScript(developer, field))
       let contents: string
       if (options.file) {
-        contents = readFileSync(options.file === '-' ? 0 : options.file, 'utf8')
+        contents = new TextDecoder().decode(readFileArg(options.file === '-' ? 0 : options.file, '--file'))
       } else {
         if (!process.stdin.isTTY) throw new UsageError('--editor needs a terminal; use --file.')
         const revision = pickRevision(found)
@@ -161,7 +161,7 @@ export function registerDeveloper(program: Command, ctx: () => Context): void {
       const found = await guard(async () => findAssociatedScript(developer, field))
       if (!found.script) throw new UsageError(`${name} ${primaryKey} has no ${field} script yet; \`qqq script store\` creates one.`)
       const revision = await guard(async () => pickRevision(found, options.revision))
-      const files = options.file ? [{ fileName: 'script.js', contents: readFileSync(options.file === '-' ? 0 : options.file, 'utf8') }] : revision ? await getScriptRevisionFiles(c.server, fetchImpl, String(values(revision).id)) : []
+      const files = options.file ? [{ fileName: 'script.js', contents: new TextDecoder().decode(readFileArg(options.file === '-' ? 0 : options.file, '--file')) }] : revision ? await getScriptRevisionFiles(c.server, fetchImpl, String(values(revision).id)) : []
       const given = parsePairs(options.values, '--values')
       const inputNames = found.testInputFields.map((f) => String(f.name))
       const unknown = Object.keys(given).filter((k) => inputNames.length && !inputNames.includes(k))

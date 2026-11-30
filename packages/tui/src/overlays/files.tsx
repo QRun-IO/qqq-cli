@@ -5,8 +5,8 @@
 
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { completePath, createFolder, expandPath, formatSize, listDirectory, safeFileName, writeFilePreferences, type DirEntry } from '@qrun-io/qqq-core'
+import { basename, dirname, join } from 'node:path'
+import { completePath, createFolder, expandPath, formatSize, listDirectory, listRoots, safeFileName, writeFilePreferences, type DirEntry } from '@qrun-io/qqq-core'
 import type { Key } from '../keys'
 import { charOf } from '../keys'
 import { LineEditor } from '../line-editor'
@@ -47,6 +47,7 @@ export class FileDialog implements Overlay {
   readonly name: LineEditor
   error?: string
   candidates: string[] = []
+  showingDrives = false
 
   constructor(private store: AppStore, readonly options: FileDialogOptions) {
     this.dir = existsSync(options.startDir) ? options.startDir : process.cwd()
@@ -56,7 +57,16 @@ export class FileDialog implements Overlay {
     this.load()
   }
 
+  private isDirSafe(p: string): boolean {
+    try {
+      return existsSync(p) && statSync(p).isDirectory()
+    } catch {
+      return false
+    }
+  }
+
   load(): void {
+    this.showingDrives = false
     try {
       this.entries = listDirectory(this.dir, { hidden: this.hidden })
       this.error = undefined
@@ -68,12 +78,20 @@ export class FileDialog implements Overlay {
     this.index = 0
   }
 
-  rows(): Array<DirEntry | { name: '..'; up: true } | { name: string; select: true }> {
+  rows(): Array<DirEntry | { name: '..'; up: true; drives?: boolean } | { name: string; select: true } | { name: string; drive: string }> {
     const needle = this.filter.value.toLowerCase()
+    if (this.showingDrives) {
+      return listRoots()
+        .filter((d) => !needle || d.toLowerCase().includes(needle))
+        .map((d) => ({ name: d, drive: d }))
+    }
     const list = this.entries.filter((e) => (this.options.mode !== 'folder' || e.isDir) && (!needle || e.name.toLowerCase().includes(needle)))
-    const head: Array<{ name: '..'; up: true } | { name: string; select: true }> = []
+    const head: Array<{ name: '..'; up: true; drives?: boolean } | { name: string; select: true }> = []
     if (this.options.mode === 'folder' && !needle) head.push({ name: '[ select this folder ]', select: true })
-    if (dirname(this.dir) !== this.dir && !needle) head.push({ name: '..', up: true })
+    if (!needle) {
+      if (dirname(this.dir) !== this.dir) head.push({ name: '..', up: true })
+      else if (process.platform === 'win32' && listRoots().length > 1) head.push({ name: '..', up: true, drives: true })
+    }
     return [...head, ...list]
   }
 
@@ -81,6 +99,17 @@ export class FileDialog implements Overlay {
     this.dir = dir
     this.filter.set('')
     this.load()
+  }
+
+  goUp(): void {
+    if (this.showingDrives) return
+    const parent = dirname(this.dir)
+    if (parent !== this.dir) return this.go(parent)
+    if (process.platform === 'win32' && listRoots().length > 1) {
+      this.showingDrives = true
+      this.filter.set('')
+      this.index = 0
+    }
   }
 
   pick(path: string): void {
@@ -118,7 +147,7 @@ export class FileDialog implements Overlay {
         const r = completePath(this.path.value, { hidden: this.hidden, directoriesOnly: this.options.mode === 'folder' })
         this.path.set(r.text)
         this.candidates = r.candidates.length > 1 ? r.candidates : []
-        if (r.candidates.length === 1 && r.text.endsWith('/') && existsSync(expandPath(r.text))) this.go(expandPath(r.text))
+        if (r.candidates.length === 1 && (r.text.endsWith('/') || r.text.endsWith('\\')) && this.isDirSafe(expandPath(r.text))) this.go(expandPath(r.text))
         return
       }
       const order: Array<'list' | 'path' | 'name'> = this.options.mode === 'save' ? ['name', 'list', 'path'] : ['list', 'path']
@@ -138,13 +167,13 @@ export class FileDialog implements Overlay {
     if (this.focus === 'path') {
       if (key.name === 'return') {
         const p = expandPath(this.path.value)
-        if (existsSync(p) && statSync(p).isDirectory()) {
+        if (this.isDirSafe(p)) {
           this.go(p)
           this.focus = this.options.mode === 'save' ? 'name' : 'list'
         } else if (existsSync(p) && this.options.mode === 'open') this.pick(p)
-        else if (this.options.mode === 'save' && existsSync(dirname(p))) {
+        else if (this.options.mode === 'save' && this.isDirSafe(dirname(p))) {
           this.go(dirname(p))
-          this.name.set(p.slice(dirname(p).length + 1))
+          this.name.set(basename(p))
           this.focus = 'name'
         } else this.error = `no such file or folder: ${p}`
         return
@@ -160,16 +189,17 @@ export class FileDialog implements Overlay {
     const rows = this.rows()
     const ch = charOf(key)
     switch (key.name) {
-      case 'down': this.index = Math.min(rows.length - 1, this.index + 1); return
+      case 'down': this.index = Math.max(0, Math.min(rows.length - 1, this.index + 1)); return
       case 'up': this.index = Math.max(0, this.index - 1); return
-      case 'pagedown': this.index = Math.min(rows.length - 1, this.index + 10); return
+      case 'pagedown': this.index = Math.max(0, Math.min(rows.length - 1, this.index + 10)); return
       case 'pageup': this.index = Math.max(0, this.index - 10); return
       case 'home': this.index = 0; return
-      case 'end': this.index = rows.length - 1; return
+      case 'end': this.index = Math.max(0, rows.length - 1); return
       case 'return': {
         const r = rows[this.index]
         if (!r) return
-        if ('up' in r) return this.go(dirname(this.dir))
+        if ('drive' in r) return this.go(r.drive)
+        if ('up' in r) return this.goUp()
         if ('select' in r) return this.pick(this.dir)
         if (r.isDir) return this.go(r.path)
         if (this.options.mode === 'open') return this.pick(r.path)
@@ -180,7 +210,7 @@ export class FileDialog implements Overlay {
         return
       }
       case 'backspace':
-        if (!this.filter.value) return this.go(dirname(this.dir))
+        if (!this.filter.value) return this.goUp()
         break
       default:
         break
@@ -208,8 +238,11 @@ export class FileDialog implements Overlay {
       const sel = top + i === this.index && this.focus === 'list'
       let text: string
       let fg = t.fg
-      if ('up' in r) {
-        text = ` ${pad('../', nameWidth)}`
+      if ('drive' in r) {
+        text = ` ${pad(r.name, nameWidth)}`
+        fg = t.acc
+      } else if ('up' in r) {
+        text = ` ${pad(r.drives ? '.. (drives)' : '../', nameWidth)}`
         fg = t.acc
       } else if ('select' in r) {
         text = ` ${pad(r.name, nameWidth)}`

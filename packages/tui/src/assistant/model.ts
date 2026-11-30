@@ -77,6 +77,7 @@ export function wrap(text: string, width: number): string[] {
           if (cellWidth(cut + ch) > w) break
           cut += ch
         }
+        if (!cut) cut = [...line][0]!
         out.push(cut)
         line = line.slice(cut.length)
       }

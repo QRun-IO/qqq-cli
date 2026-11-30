@@ -16,10 +16,10 @@ const FrameInner = createContext<number | undefined>(undefined)
  * it holds (overflow hidden) and tells `Line`/`KeyLines` its inner width, so dialog text is cut with
  * an ellipsis at the border instead of running past it.
  */
-export function Frame(props: { title: string; width: number; height?: number; screenWidth: number; screenHeight: number; children: ReactNode; top?: number }) {
+export function Frame(props: { title: string; width: number; height?: number; screenWidth: number; screenHeight: number; children: ReactNode; top?: number; left?: number }) {
   const t = theme()
   const width = Math.max(4, Math.min(props.width, props.screenWidth))
-  const left = Math.max(0, Math.floor((props.screenWidth - width) / 2))
+  const left = Math.max(0, Math.min(props.left ?? Math.floor((props.screenWidth - width) / 2), props.screenWidth - width))
   const wanted = props.height ? Math.min(props.height, props.screenHeight) : undefined
   const top = Math.max(0, Math.min(props.top ?? Math.max(1, Math.floor((props.screenHeight - (wanted ?? 10)) / 3)), props.screenHeight - (wanted ?? 3)))
   const height = wanted ? Math.min(wanted, props.screenHeight - top) : undefined

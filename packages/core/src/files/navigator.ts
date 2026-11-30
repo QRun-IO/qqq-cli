@@ -13,6 +13,7 @@
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { safeFileName } from '../render/files.js'
 import { readConfig, writeConfig } from '../session/profiles.js'
 
 export interface DirEntry {
@@ -24,11 +25,29 @@ export interface DirEntry {
   hidden: boolean
 }
 
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+/** Available filesystem roots (`['/']` on POSIX, accessible drive roots such as `['C:\\', 'D:\\']` on Windows). */
+export function listRoots(): string[] {
+  if (process.platform !== 'win32') return ['/']
+  const roots: string[] = []
+  for (let code = 65; code <= 90; code++) {
+    const drive = `${String.fromCharCode(code)}:\\`
+    try {
+      if (existsSync(drive)) roots.push(drive)
+    } catch {
+      // unreadable or unready drive
+    }
+  }
+  return roots.length ? roots : ['C:\\']
+}
+
 /** `~` and `~/x` become the home directory; relative paths resolve against `cwd`. */
 export function expandPath(text: string, cwd: string = process.cwd()): string {
   const t = text.trim()
   if (t === '~') return homedir()
-  if (t.startsWith(`~${sep}`) || t.startsWith('~/')) return join(homedir(), t.slice(2))
+  if (t.startsWith(`~${sep}`) || t.startsWith('~/') || t.startsWith('~\\')) return join(homedir(), t.slice(2))
+  if (process.platform === 'win32' && /^[A-Za-z]:$/.test(t)) return `${t}\\`
   return isAbsolute(t) ? resolve(t) : resolve(cwd, t)
 }
 
@@ -68,7 +87,11 @@ export function formatSize(bytes: number): string {
  */
 export function completePath(text: string, options: { cwd?: string; hidden?: boolean; directoriesOnly?: boolean } = {}): { text: string; candidates: string[] } {
   const cwd = options.cwd ?? process.cwd()
-  const typedDir = text.endsWith('/') || text.endsWith(sep) ? text : text.includes('/') || text.includes(sep) ? text.slice(0, Math.max(text.lastIndexOf('/'), text.lastIndexOf(sep)) + 1) : ''
+  if (text === '~') return { text: `~${sep}`, candidates: [] }
+  if (process.platform === 'win32' && /^[A-Za-z]:$/.test(text)) return { text: `${text}\\`, candidates: [] }
+  const slashIdx = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
+  const typedDir = text.endsWith('/') || text.endsWith('\\') ? text : slashIdx >= 0 ? text.slice(0, slashIdx + 1) : ''
+  const outSep = typedDir.includes('\\') && !typedDir.includes('/') ? '\\' : '/'
   const prefix = text.slice(typedDir.length)
   const dir = typedDir ? expandPath(typedDir, cwd) : cwd
   let entries: DirEntry[] = []
@@ -77,18 +100,26 @@ export function completePath(text: string, options: { cwd?: string; hidden?: boo
   } catch {
     return { text, candidates: [] }
   }
-  const matches = entries.filter((e) => e.name.startsWith(prefix) && (!options.directoriesOnly || e.isDir))
+  const fold = process.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
+  const foldedPrefix = fold(prefix)
+  const matches = entries.filter((e) => fold(e.name).startsWith(foldedPrefix) && (!options.directoriesOnly || e.isDir))
   if (!matches.length) return { text, candidates: [] }
   let common = matches[0]!.name
-  for (const m of matches) while (!m.name.startsWith(common)) common = common.slice(0, -1)
+  for (const m of matches) {
+    while (common.length && !fold(m.name).startsWith(fold(common))) common = common.slice(0, -1)
+  }
   const only = matches.length === 1 ? matches[0]! : undefined
-  return { text: typedDir + common + (only?.isDir ? '/' : ''), candidates: matches.map((m) => m.name + (m.isDir ? '/' : '')) }
+  return { text: typedDir + common + (only?.isDir ? outSep : ''), candidates: matches.map((m) => m.name + (m.isDir ? outSep : '')) }
 }
 
 /** Creates a folder (and its parents); returns its path. */
 export function createFolder(parent: string, name: string): string {
-  if (!name.trim() || /[/\\]/.test(name)) throw new Error('A folder name cannot be empty or contain a slash')
-  const path = join(parent, name.trim())
+  const trimmed = name.trim()
+  if (!trimmed || /[/\\]/.test(trimmed)) throw new Error('A folder name cannot be empty or contain a slash')
+  if (trimmed === '.' || trimmed === '..' || /[\u0000-\u001f\u007f<>:"|?*]/.test(trimmed) || /[. ]$/.test(trimmed) || WINDOWS_RESERVED.test(trimmed)) {
+    throw new Error(`Invalid folder name: ${JSON.stringify(trimmed)}`)
+  }
+  const path = join(parent, trimmed)
   mkdirSync(path, { recursive: true })
   return path
 }
@@ -135,7 +166,7 @@ export function startDirForUpload(prefs: FilePreferences = readFilePreferences()
 
 /** Where a download goes without asking: the default download directory, else the current directory. */
 export function silentDownloadPath(fileName: string, prefs: FilePreferences = readFilePreferences()): string {
-  return join(firstExisting(prefs.downloadDir), fileName)
+  return join(firstExisting(prefs.downloadDir), safeFileName(fileName))
 }
 
 export { dirname }

@@ -256,11 +256,12 @@ export class SignInScreen implements Screen {
           this.browserUrl = undefined
         }
       }
+      this.abort = new AbortController()
       const tokens = await deviceSignIn(config, (prompt) => {
         this.device = { url: prompt.verificationUriComplete ?? prompt.verificationUri, code: prompt.userCode, expires: Date.now() + prompt.expiresIn * 1000 }
         this.status = 'waiting for approval in the browser…'
         this.store.bump()
-      }, { fetch: this.deps.fetch })
+      }, { fetch: this.deps.fetch, signal: this.abort.signal })
       await writeLogin(secrets, target, { kind: 'oauth', config, tokens })
       return
     }
@@ -317,12 +318,23 @@ export class SignInScreen implements Screen {
     }
   }
 
+  dispose(): void {
+    this.abort?.abort()
+    this.abort = undefined
+  }
+
   onKey(key: Key): boolean {
     if (key.name === 'escape') {
       if (this.abort) {
         this.abort.abort()
         this.abort = undefined
       }
+      return true
+    }
+    if (key.name === 'c' && !key.ctrl && !key.meta && (this.browserUrl || this.device?.url)) {
+      const url = this.browserUrl ?? this.device!.url
+      const how = this.store.copyText(url)
+      this.store.flash(how ? `copied sign-in URL (${how})` : 'no clipboard available; copy the URL from the screen', how ? 'info' : 'error')
       return true
     }
     return this.list.onKey(key)
@@ -334,7 +346,7 @@ export class SignInScreen implements Screen {
     if (this.browserUrl) {
       extra.push(<text flexShrink={0} wrapMode="none" key="b1" fg={t.acc}>{pad(' Sign in in your browser (opened); if it did not open, visit:', width - 2)}</text>)
       extra.push(<text flexShrink={0} wrapMode="none" key="b2" fg={t.fg}><strong>{pad(`   ${this.browserUrl}`, width - 2)}</strong></text>)
-      extra.push(<text flexShrink={0} wrapMode="none" key="b3" fg={t.dim}>{pad(' Esc cancels', width - 2)}</text>)
+      extra.push(<text flexShrink={0} wrapMode="none" key="b3" fg={t.dim}>{pad(' c copies URL · Esc cancels', width - 2)}</text>)
     }
     if (this.device) {
       const left = Math.max(0, Math.round((this.device.expires - Date.now()) / 1000))
@@ -342,7 +354,7 @@ export class SignInScreen implements Screen {
       extra.push(<text flexShrink={0} wrapMode="none" key="d2" fg={t.fg}><strong>{pad(`   ${this.device.url}`, width - 2)}</strong></text>)
       extra.push(<text flexShrink={0} wrapMode="none" key="d3" fg={t.acc}>{pad(' and confirm the code:', width - 2)}</text>)
       extra.push(<text flexShrink={0} wrapMode="none" key="d4" fg={t.acc2}><strong>{pad(`   ${this.device.code}`, width - 2)}</strong></text>)
-      extra.push(<text flexShrink={0} wrapMode="none" key="d5" fg={t.dim}>{pad(` the code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}${this.abort ? ' · Esc cancels' : ''}`, width - 2)}</text>)
+      extra.push(<text flexShrink={0} wrapMode="none" key="d5" fg={t.dim}>{pad(` the code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} · c copies URL${this.abort ? ' · Esc cancels' : ''}`, width - 2)}</text>)
     }
     const listHeight = Math.max(3, height - 3 - extra.length - 1)
     return (

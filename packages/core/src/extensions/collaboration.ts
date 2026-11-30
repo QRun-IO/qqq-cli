@@ -404,9 +404,13 @@ export class Collaboration {
     }
 
     const refresh = async () => {
+      if (stopped) return
       try {
-        apply((await this.transport.call('getQbitCollaborationPresence', { query: presenceQuery(scope, options.perConnection) })).data as Snapshot)
+        const snapshot = (await this.transport.call('getQbitCollaborationPresence', { query: presenceQuery(scope, options.perConnection) })).data as Snapshot
+        if (stopped) return
+        apply(snapshot)
       } catch (error) {
+        if (stopped) return
         state.error = messageOf(error)
         notify()
       }
@@ -417,6 +421,7 @@ export class Collaboration {
       if (announce) {
         try {
           const result = await this.transport.call('postQbitCollaborationPresence', { json: { connectionId, table: scope.table, pk: scope.pk, mode, fieldName } })
+          if (stopped) return
           const data = result.data as Snapshot | undefined
           // The qbit answers the heartbeat with the merged snapshot; older builds answer {success}.
           // Per-connection detail only comes with GET, so re-read rather than drop it.
@@ -425,6 +430,7 @@ export class Collaboration {
             return
           }
         } catch (error) {
+          if (stopped) return
           state.error = messageOf(error)
           notify()
           return
@@ -463,7 +469,12 @@ export class Collaboration {
         if (stopped) break
         state.live = false
         notify()
-        await new Promise((resolve) => setTimeout(resolve, delay))
+        await new Promise<void>((resolve) => {
+          if (abort.signal.aborted) { resolve(); return }
+          const done = () => { clearTimeout(t); abort.signal.removeEventListener('abort', done); resolve() }
+          const t = setTimeout(done, delay)
+          abort.signal.addEventListener('abort', done, { once: true })
+        })
         delay = Math.min(delay * 2, 30000)
       }
     }

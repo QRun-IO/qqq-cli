@@ -254,13 +254,13 @@ export function render(printable: Printable, format: OutputFormat, query?: strin
   const shaped: Printable = query ? { data: applyQuery(printable.data, query), ...(printable.layout ? { layout: {} } : {}) } : printable
   switch (format) {
     case 'json':
-      return JSON.stringify(shaped.data, null, 2)
+      return JSON.stringify(shaped.data ?? null, null, 2)
     case 'yaml':
       return toYaml(shaped.data ?? null).trimEnd()
     case 'csv': {
       const rows = rowsOf(shaped)
       const columns = columnsOf(rows, shaped)
-      return formatCsv(rows, columns, shaped.headers ?? columns).trimEnd()
+      return formatCsv(rows, columns, shaped.headers ?? columns).replace(/\r?\n$/, '')
     }
     case 'text': {
       const rows = rowsOf(shaped)
@@ -274,7 +274,7 @@ export function render(printable: Printable, format: OutputFormat, query?: strin
       }
       const rows = rowsOf(shaped)
       const columns = columnsOf(rows, shaped)
-      const table = formatTable(rows, columns, shaped.headers ?? columns)
+      const table = formatTable(rows, columns, shaped.headers ?? columns, 60, options.width)
       return shaped.footer ? `${table}\n${shaped.footer}` : table
     }
   }

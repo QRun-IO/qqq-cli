@@ -62,6 +62,12 @@ test('the permanent fix is appended once in a marked block; choices are remember
     assert.ok(checkEnvironment({ env: { TERM_PROGRAM: 'iTerm.app', LANG: 'en_US.UTF-8', COLORTERM: 'truecolor' }, platform: 'darwin', tmux: () => '' }).findings.some((f) => f.id === 'macos-fkeys' && /iTerm2/.test(f.message)))
     assert.ok(!checkEnvironment({ env: { LANG: 'C.UTF-8' }, platform: 'linux', tmux: () => '' }).findings.some((f) => f.id === 'macos-fkeys'))
     assert.equal(detectTerminal({ WT_SESSION: '1' }), 'Windows Terminal')
+    assert.equal(detectTerminal({}, 'win32'), 'Windows Console')
+    const wt = checkEnvironment({ env: { WT_SESSION: '1' }, platform: 'win32', columns: 120, rows: 40, tmux: () => '' })
+    assert.ok(!wt.findings.some((f) => f.id === 'unicode' || f.id === 'truecolor'), wt.findings.map((f) => f.id).join(','))
+    const conhost = checkEnvironment({ env: {}, platform: 'win32', columns: 120, rows: 40, tmux: () => '' })
+    assert.ok(conhost.findings.some((f) => f.id === 'windows-console'))
+    assert.ok(conhost.findings.some((f) => f.id === 'unicode' && /chcp 65001/.test(f.advice ?? '')))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

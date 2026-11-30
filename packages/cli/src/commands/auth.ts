@@ -11,7 +11,7 @@ import { UsageError } from '../context.js'
 import { ask, askHidden } from '../prompt.js'
 import { PasswordRefusedError, PasswordSignInError, passwordSession, signInWithPasswordCookie, type StoredLogin } from '@qrun-io/qqq-core'
 import { CLIENT_CHANNEL, currentToken, getLogin, nativeConfig, removeLogin, saveLogin, secretStoreKind } from '../session.js'
-import type { Json } from './shared.js'
+import { positiveInt, type Json } from './shared.js'
 
 export function registerAuth(program: Command, ctx: () => Context): void {
   program.command('login')
@@ -56,10 +56,11 @@ export function registerAuth(program: Command, ctx: () => Context): void {
       if (options.browser && type !== 'OAUTH2' && type !== 'AUTH_0') throw new UsageError(`--browser needs an OAUTH2 or AUTH_0 server; this one uses ${type}.`)
       if (!options.device && type === 'TABLE_BASED') {
         // username and password over HTTP Basic once; the server answers with a sessionId cookie, kept as the sign-in (never the password)
-        let username = options.username
+        let username = options.username?.trim()
         if (!username) {
           if (!process.stdin.isTTY) throw new UsageError('This server signs in with a username and password: --username <name> (password from QQQ_PASSWORD without a terminal).')
           username = (await ask(`Username for ${origin}: `)).trim()
+          if (!username) throw new UsageError('Username cannot be empty.')
         }
         const password = process.env.QQQ_PASSWORD ?? (process.stdin.isTTY ? await askHidden('Password: ') : undefined)
         if (!password) throw new UsageError('No password: run on a terminal to be asked, or set QQQ_PASSWORD.')
@@ -114,20 +115,34 @@ export function registerAuth(program: Command, ctx: () => Context): void {
         return
       }
       const config = await nativeConfig(origin)
-      const tokens = await (options.browser
-        ? browserSignIn(config, { port: options.port ? Number(options.port) : undefined, host: options.redirectHost as '127.0.0.1' | 'localhost' | undefined, open: options.open, note: (text) => c.note(text) })
-        : deviceSignIn(config, (prompt) => {
-          c.note(`To sign in to ${origin}, open:\n\n  ${prompt.verificationUriComplete ?? prompt.verificationUri}\n`)
-          c.note(`and confirm the code ${prompt.userCode} (it expires in ${Math.round(prompt.expiresIn / 60)} minutes).`)
-          c.note('Waiting for approval...')
-        })).catch((error: unknown) => {
-          // a denied, forged or failed sign-in is an authentication failure (exit 3); nothing was saved
-          throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: error instanceof Error ? error.message : String(error) })
-        })
+      const port = options.port !== undefined ? positiveInt(options.port, '--port') : undefined
+      if (port !== undefined && port > 65535) throw new UsageError('--port must be between 1 and 65535.')
+      const abort = new AbortController()
+      const onSigint = () => abort.abort()
+      process.once('SIGINT', onSigint)
+      let tokens: Awaited<ReturnType<typeof browserSignIn>>
+      try {
+        tokens = await (options.browser
+          ? browserSignIn(config, { port, host: options.redirectHost as '127.0.0.1' | 'localhost' | undefined, open: options.open, note: (text) => c.note(text), signal: abort.signal })
+          : deviceSignIn(config, (prompt) => {
+            c.note(`To sign in to ${origin}, open:\n\n  ${prompt.verificationUriComplete ?? prompt.verificationUri}\n`)
+            c.note(`and confirm the code ${prompt.userCode} (it expires in ${Math.round(prompt.expiresIn / 60)} minutes).`)
+            c.note('Waiting for approval...')
+          }, { signal: abort.signal })).catch((error: unknown) => {
+            if (abort.signal.aborted) {
+              process.exitCode = 130
+              throw new UsageError('Sign-in cancelled.')
+            }
+            // a denied, forged or failed sign-in is an authentication failure (exit 3); nothing was saved
+            throw new UiApiError(401, { code: 'UNAUTHENTICATED', message: error instanceof Error ? error.message : String(error) })
+          })
+      } finally {
+        process.off('SIGINT', onSigint)
+      }
       const claims = decodeJwtClaims(tokens.accessToken)
       // the server must accept the token before the sign-in counts (audience, issuer, bearer tokens enabled)
-      const check = await fetch(new URL('/qqq/v1/metaData', origin), { headers: { Authorization: `Bearer ${tokens.accessToken}`, 'X-QQQ-Client': CLIENT_CHANNEL } })
-      if (check.status === 401 || check.status === 403) throw new UiApiError(check.status, await check.json().catch(() => ({ message: `the server refused the new token (HTTP ${check.status})` })))
+      const check = await fetch(`${origin.replace(/\/$/, '')}/qqq/v1/metaData`, { headers: { Authorization: `Bearer ${tokens.accessToken}`, 'X-QQQ-Client': CLIENT_CHANNEL } })
+      if (!check.ok) throw new UiApiError(check.status, await check.json().catch(() => ({ message: `the server refused the new token (HTTP ${check.status})` })))
       await saveLogin(t, { kind: 'oauth', config, tokens }, { moveProfile: true })
       c.note(`Signed in to ${origin} as ${claims.email ?? claims.preferred_username ?? claims.sub} (profile "${t.name}", ${options.browser ? 'browser' : 'device'} sign-in kept in the ${secretStoreKind()}).`)
     })
@@ -149,12 +164,16 @@ export function registerAuth(program: Command, ctx: () => Context): void {
         } catch (error) {
           c.note(`Revoking at the provider failed: ${error instanceof Error ? error.message : String(error)}`)
         }
-        const url = await endSessionUrl(login.config, { idToken: login.tokens.idToken })
-        if (url) {
-          c.note(`End the provider session${options.open ? ' (opening your browser)' : ''}:\n\n  ${url}\n`)
-          if (options.open) openInBrowser(url)
-        } else {
-          c.note('The provider publishes no end_session_endpoint; sign out there yourself to end its session.')
+        try {
+          const url = await endSessionUrl(login.config, { idToken: login.tokens.idToken })
+          if (url) {
+            c.note(`End the provider session${options.open ? ' (opening your browser)' : ''}:\n\n  ${url}\n`)
+            if (options.open) openInBrowser(url)
+          } else {
+            c.note('The provider publishes no end_session_endpoint; sign out there yourself to end its session.')
+          }
+        } catch (error) {
+          c.note(`Could not read the provider end-session URL: ${error instanceof Error ? error.message : String(error)}`)
         }
       } else if (options.providerLogout && login?.kind === 'session') {
         c.note('This sign-in is a server session, not an OAuth2 sign-in; there is no provider session to end.')

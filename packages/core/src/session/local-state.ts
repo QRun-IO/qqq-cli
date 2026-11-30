@@ -12,7 +12,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { readConfig, writeConfig } from './profiles.js'
 
 export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -21,7 +21,10 @@ export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Commands that carried a secret are never written to a history. */
 export function isSecretCommand(line: string): boolean {
-  return /\b(pass(word)?|pin|secret|token|api[-_]?key)\b/i.test(line)
+  if (/(?:^|[^a-z])(pass(?:word|wd|phrase)?|pin|secret|token|api[-_]?key|authorization|bearer|cookie|credential(?:s)?|otp|mfa)(?:$|[^a-z])/i.test(line)) return true
+  if (/[a-z0-9](?:Password|Secret|Token|ApiKey|Passphrase)\b/.test(line)) return true
+  if (/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b/.test(line)) return true
+  return false
 }
 
 /** A persistent, capped command history (newest last on disk, newest first from `entries`). */
@@ -30,7 +33,7 @@ export class History {
   private readonly file: string
   constructor(readonly name: string, private readonly cap = 3000, env: NodeJS.ProcessEnv = process.env) {
     this.file = join(stateDir(env), `history-${name.replace(/[^A-Za-z0-9_-]+/g, '_')}`)
-    this.lines = existsSync(this.file) ? readFileSync(this.file, 'utf8').split('\n').filter(Boolean) : []
+    this.lines = existsSync(this.file) ? readFileSync(this.file, 'utf8').split(/\r?\n/).filter(Boolean) : []
   }
 
   /** Newest first. */
@@ -45,7 +48,7 @@ export class History {
     this.lines.push(text)
     if (this.lines.length > this.cap) this.lines = this.lines.slice(-this.cap)
     try {
-      mkdirSync(stateDir(), { recursive: true, mode: 0o700 })
+      mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
       writeFileSync(this.file, this.lines.join('\n') + '\n', { mode: 0o600 })
     } catch {
       // a read-only home must not break the client
@@ -101,7 +104,8 @@ export function hashPin(pin: string, salt: string): string {
 }
 
 export function hasPin(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(lockSettings(env).pinHash)
+  const lock = lockSettings(env)
+  return Boolean(lock.pinHash && lock.pinSalt)
 }
 
 /** Sets the screen-lock PIN (4 or more characters); only a salted hash is stored. */

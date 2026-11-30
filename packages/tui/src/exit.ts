@@ -9,7 +9,7 @@
  * traces. Those messages say nothing useful to the person who closed the window, so they are dropped.
  */
 
-const NOISE = [/setRawMode failed/i, /Error disabling raw mode/i, /Native scene shutdown failed/i, /ot_session_post_stdout/i, /OutputFailed/, /\bEIO\b.*\b(read|write)\b/i, /\b(read|write) EIO\b/i, /\bENXIO\b/, /\bEBADF\b.*\b(tty|stdin|stdout)\b/i]
+const NOISE = [/setRawMode failed/i, /Error disabling raw mode/i, /Native scene shutdown failed/i, /ot_session_post_stdout/i, /OutputFailed/, /\bEIO\b.*\b(read|write)\b/i, /\b(read|write) EIO\b/i, /\bENXIO\b/, /\bEBADF\b.*\b(tty|stdin|stdout)\b/i, /\bEPIPE\b/, /\bERROR_INVALID_HANDLE\b/i, /\bEINVAL\b.*\b(tty|stdin|stdout|console)\b/i]
 
 function textOf(value: unknown): string {
   if (value instanceof Error) return `${value.name}: ${value.message} ${(value as { code?: string }).code ?? ''}`

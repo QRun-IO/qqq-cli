@@ -39,7 +39,7 @@ export async function* openRealtimeStream(options: RealtimeStreamOptions): Async
   if (options.clientChannel) headers['X-QQQ-Client'] = options.clientChannel
   if (options.lastEventId) headers['Last-Event-ID'] = options.lastEventId
 
-  const response = await (options.fetch ?? fetch)(new URL('/qqq/v1/realtime/stream', options.baseUrl), { headers, signal: options.signal })
+  const response = await (options.fetch ?? fetch)(`${options.baseUrl.replace(/\/$/, '')}/qqq/v1/realtime/stream`, { headers, signal: options.signal })
   if (!response.ok || !response.body) throw new Error(`GET /qqq/v1/realtime/stream answered ${response.status}`)
 
   const decoder = new TextDecoder()

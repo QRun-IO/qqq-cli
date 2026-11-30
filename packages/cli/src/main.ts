@@ -21,11 +21,12 @@ import { recordInvocation } from './commands/history.js'
 exitOnBrokenPipe()
 const program = createProgram()
 // every invocation goes to the activity log (`qqq history`) once, on exit: also when a command
-// ends the process itself (the TUI, Ctrl-C at a prompt)
+// ends the process itself (the TUI, Ctrl-C at a prompt). Capture argv before bundled `qqq ui` mutates it.
+const rawArgv = process.argv.slice(2)
 const startedAt = Date.now()
 process.once('exit', (code) => {
   const opts = program.opts<{ profile?: string; server?: string }>()
-  recordInvocation(process.argv.slice(2), { profile: opts.profile, server: opts.server }, typeof process.exitCode === 'number' ? process.exitCode : code, startedAt)
+  recordInvocation(rawArgv, { profile: opts.profile, server: opts.server }, typeof process.exitCode === 'number' ? process.exitCode : code, startedAt)
 })
 importLegacyCredentials().then(() => program.parseAsync()).catch((error: unknown) => {
   if (error instanceof CommanderError) {

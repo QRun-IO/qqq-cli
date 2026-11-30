@@ -10,6 +10,7 @@
  */
 
 import type { Command } from 'commander'
+import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import {
   RENDER_SAVED_REPORT_PROCESS, ReportError, SAVED_REPORT_TABLE, SCHEDULED_REPORT_TABLE, SHARE_SCOPES, SharingError, addShare, blocksToText, buildFilter, buildPivot, changeShare,
   filterAndColumnsBlocks, filterDateTimesToUtc, findSavedReport, listReportSchedules, listSavedReports, listShares, pivotTableBlocks, printFilter, removeShare,
@@ -18,7 +19,7 @@ import {
 import { UsageError, type Context } from '../context.js'
 import { authenticatedFetch } from '../session.js'
 import { currentUserId } from './saved-view.js'
-import { ORDER_OPTION, countFooter, deprecatedOrderOption, intOption, orderFrom, valueText, type Json } from './shared.js'
+import { ORDER_OPTION, countFooter, deprecatedOrderOption, intOption, orderFrom, positiveInt, valueText, type Json } from './shared.js'
 
 /** A share scope's label (Read-Only, Read and Edit). */
 function scopeLabel(id: string): string {
@@ -60,7 +61,7 @@ export function registerReports(program: Command, ctx: () => Context): void {
       const report = await guard(async () => findSavedReport(await savedReports(c), name))
       const meta = await c.tableMeta<Json>(report.tableName).catch(() => ({} as Json))
       const label = (f: string) => String(((meta.fields ?? {}) as Record<string, Json>)[f]?.label ?? f)
-      if (c.format === 'json' || c.format === 'yaml') {
+      if (c.format === 'json' || c.format === 'yaml' || c.options.query) {
         c.print({ data: report })
         return
       }
@@ -91,8 +92,16 @@ export function registerReports(program: Command, ctx: () => Context): void {
         if (!options.apiVersion) throw new UsageError('--api-path needs --api-version')
         const base = `${c.server}/${trimChar(options.apiPath, '/')}/${options.apiVersion}/table/${report.tableName}`
         const fetchImpl = authenticatedFetch(c.target)
-        const q = await (await fetchImpl(`${base}/query`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ filter }) })).json() as Json
-        const n = await (await fetchImpl(`${base}/count`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ filter: { ...filter, skip: undefined, limit: undefined } }) })).json() as Json
+        const postJson = async (url: string, body: unknown): Promise<Json> => {
+          const res = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) })
+          const text = await res.text()
+          let parsed: unknown = {}
+          try { parsed = text ? JSON.parse(text) : {} } catch { parsed = { message: text } }
+          if (!res.ok) throw new UiApiError(res.status, parsed, res.headers.get('X-QQQ-Trace-Id'))
+          return parsed as Json
+        }
+        const q = await postJson(`${base}/query`, { filter })
+        const n = await postJson(`${base}/count`, { filter: { ...filter, skip: undefined, limit: undefined } })
         records = (q.records ?? []) as Json[]
         total = n.count
       } else {
@@ -100,7 +109,8 @@ export function registerReports(program: Command, ctx: () => Context): void {
         total = ((await c.call('countTable', { path: { tableName: report.tableName }, json: { filter: { criteria: filter.criteria, booleanOperator: filter.booleanOperator, subFilters: filter.subFilters } } })).data as Json).count
       }
       const rows = records.map((r) => Object.fromEntries(fields.map((f) => [f, valueText(r, f, meta, c.dateTimeDisplay)])))
-      c.print({ data: records, rows, columns: fields, headers: fields.map((f) => String(((meta.fields ?? {}) as Record<string, Json>)[f]?.label ?? f)), footer: countFooter(rows.length, 'row', [`${String(total ?? '?')} in all`, `rows ${filter.skip! + 1}-${filter.skip! + rows.length}`]) })
+      const range = rows.length ? `rows ${filter.skip! + 1}-${filter.skip! + rows.length}` : undefined
+      c.print({ data: records, rows, columns: fields, headers: fields.map((f) => String(((meta.fields ?? {}) as Record<string, Json>)[f]?.label ?? f)), footer: countFooter(rows.length, 'row', [`${String(total ?? '?')} in all`, range]) })
     })
 
   sr.command('run <report>')
@@ -161,6 +171,10 @@ export function registerReports(program: Command, ctx: () => Context): void {
       const list = (s?: string) => s?.split(',').map((x) => x.trim()).filter(Boolean)
       const body = options.clear ? { pivotTableJson: null } : { pivotTableJson: JSON.stringify(await guard(async () => buildPivot({ rows: list(options.rows), columns: list(options.columns), values: list(options.values) }, Object.keys((meta.fields ?? {}) as Json)))) }
       await c.unwrap(c.client.PATCH('/qqq/v1/table/{tableName}/{primaryKey}', { params: { path: { tableName: SAVED_REPORT_TABLE, primaryKey: String(report.id) } }, body: body as never }))
+      if (c.options.output === 'json' || c.options.output === 'yaml' || c.options.query) {
+        c.print({ data: { id: report.id, label: report.label, pivotTable: body.pivotTableJson ? JSON.parse(body.pivotTableJson) : null } })
+        return
+      }
       const label = (f: string) => String(((meta.fields ?? {}) as Record<string, Json>)[f]?.label ?? f)
       process.stdout.write(`${report.label} (${report.id}) pivot table:\n${blocksToText(pivotTableBlocks({ pivotTableJson: body.pivotTableJson }, label))}\n`)
     })
@@ -221,21 +235,23 @@ export function registerReports(program: Command, ctx: () => Context): void {
     .description('Change a share\'s scope (read-only, read-write).')
     .action(async (table: string, pk: string, shareId: string, scope: string) => {
       const c = ctx()
+      const id = positiveInt(shareId, '<share>')
       const scopeId = await guard(async () => shareScope(scope))
-      await guard(async () => changeShare(c.server, authenticatedFetch(c.target), await c.tableMeta<Json>(table), pk, Number(shareId), scopeId))
-      c.note(`Share ${shareId} of ${table} ${pk} is now ${scopeLabel(scopeId)}.`)
+      await guard(async () => changeShare(c.server, authenticatedFetch(c.target), await c.tableMeta<Json>(table), pk, id, scopeId))
+      c.note(`Share ${id} of ${table} ${pk} is now ${scopeLabel(scopeId)}.`)
     })
 
   share.command('remove <table> <primaryKey> <share>')
     .description('Stop sharing (asks unless --yes).')
     .action(async (table: string, pk: string, shareId: string) => {
       const c = ctx()
-      if (!await c.confirm(`Remove share ${shareId} of ${table} ${pk}?`)) {
+      const id = positiveInt(shareId, '<share>')
+      if (!await c.confirm(`Remove share ${id} of ${table} ${pk}?`)) {
         c.note('Not removed.')
         return
       }
-      await guard(async () => removeShare(c.server, authenticatedFetch(c.target), await c.tableMeta<Json>(table), pk, Number(shareId)))
-      c.note(`Removed share ${shareId} of ${table} ${pk}.`)
+      await guard(async () => removeShare(c.server, authenticatedFetch(c.target), await c.tableMeta<Json>(table), pk, id))
+      c.note(`Removed share ${id} of ${table} ${pk}.`)
     })
 
 }

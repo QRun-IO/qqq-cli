@@ -253,7 +253,8 @@ export class TableScreen implements Screen {
       total: cursor.total,
       loadAll: async (cap, progress, signal) => {
         const size = 500
-        const reader = new ResultCursor({ baseUrl: c.server, fetch: c.fetch, table: this.tableName, filter: this.fullFilter(), pageSize: size, primaryKeyField: meta.primaryKeyField, query: this.variant ? { tableVariant: variantParam(this.variant) } : undefined, joins: this.cursorJoins(), includeDistinct: false })
+        const abortableFetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => c.fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })) as typeof fetch
+        const reader = new ResultCursor({ baseUrl: c.server, fetch: abortableFetch, table: this.tableName, filter: this.fullFilter(), pageSize: size, primaryKeyField: meta.primaryKeyField, query: this.variant ? { tableVariant: variantParam(this.variant) } : undefined, joins: this.cursorJoins(), includeDistinct: false })
         const total = await reader.count()
         const want = Math.min(total, cap)
         const records: QueryRecord[] = []
@@ -434,6 +435,7 @@ export class TableScreen implements Screen {
     if (sort !== undefined) this.sort = sort ?? undefined
     else if (filter.orderBys?.[0]) this.sort = { field: filter.orderBys[0].fieldName, asc: filter.orderBys[0].isAscending }
     this.selection.clear()
+    this.selectAll = undefined
     this.newCursor(0)
     history.record(this.store, tableEvent(this.store, this.tableName, this.filter, this.sort, (n) => (this.fullMeta ?? this.meta)?.fields?.[n]?.type))
   }
@@ -653,7 +655,10 @@ export class TableScreen implements Screen {
 
   onKey(key: Key): boolean {
     const c = this.cursor
-    if (!this.meta || !c) return key.name !== 'escape' && key.name !== 'tab' && !key.name.startsWith('f')
+    if (!this.meta || !c) {
+      const ch = charOf(key)
+      return key.name !== 'escape' && key.name !== 'tab' && !key.name.startsWith('f') && ch !== ':' && ch !== '/' && ch !== '?' && ch !== '.'
+    }
     const ch = charOf(key)
     const single = this.store.singleKeys
     switch (key.name) {

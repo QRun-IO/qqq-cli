@@ -224,6 +224,7 @@ export class RecordScreen implements Screen {
   widgetViews = new Map<string, WidgetView>()
 
   loadWidgets(): void {
+    const pk = this.primaryKey
     for (const s of this.meta?.sections ?? []) {
       if (!s.widgetName) continue
       // a widget section that lists an association is drawn from the record's associated records
@@ -231,9 +232,10 @@ export class RecordScreen implements Screen {
       const name = s.widgetName
       const rec = this.record
       const view = new WidgetView(this.store, name, {
-        params: { id: String(this.primaryKey ?? '') },
-        record: { tableName: this.tableName, primaryKey: String(this.primaryKey ?? ''), values: rec?.values as Record<string, unknown> | undefined, displayValues: rec?.displayValues as Record<string, unknown> | undefined, fields: Object.fromEntries(Object.entries(this.meta?.fields ?? {}).map(([k, f]) => [k, { label: f.label }])), editable: permits(this.meta as never, 'edit'), refresh: () => this.refresh() },
+        params: { id: String(pk ?? '') },
+        record: { tableName: this.tableName, primaryKey: String(pk ?? ''), values: rec?.values as Record<string, unknown> | undefined, displayValues: rec?.displayValues as Record<string, unknown> | undefined, fields: Object.fromEntries(Object.entries(this.meta?.fields ?? {}).map(([k, f]) => [k, { label: f.label }])), editable: permits(this.meta as never, 'edit'), refresh: () => this.refresh() },
         onChange: () => {
+          if (this.primaryKey !== pk || this.widgetViews.get(name) !== view) return
           if (view.data) this.widgetPayloads.set(name, view.data)
           this.widgets.set(name, view.error ? { error: view.error } : view.blocks ?? [])
           this.build()
@@ -527,7 +529,8 @@ export class RecordScreen implements Screen {
 
   /** The filter selecting this record's children of a group (kernel childFilter). */
   childFilterOf(group: AssociationGroup) {
-    const child = this.childMeta.get(group.table)!
+    const child = this.childMeta.get(group.table)
+    if (!child) return { criteria: [], booleanOperator: 'AND' as const }
     const parentMeta = group.parentTable === this.tableName ? this.meta : this.childMeta.get(group.parentTable)
     const f = childFilter(group.association, parentMeta as unknown as TableMetaLike, group.parent as never, child as unknown as TableMetaLike)
     return { criteria: f.criteria, booleanOperator: f.booleanOperator, ...(f.subFilters ? { subFilters: f.subFilters } : {}) }
@@ -623,8 +626,14 @@ export class RecordScreen implements Screen {
 
   loadTags(): void {
     const collab = collaborationOf(this.store)
-    if (!collab || this.primaryKey === undefined) return
-    collab.recordTags(this.tableName, this.primaryKey).then((t) => { this.tags = t; this.build(); this.store.bump() }).catch(() => undefined)
+    const pk = this.primaryKey
+    if (!collab || pk === undefined) return
+    collab.recordTags(this.tableName, pk).then((t) => {
+      if (this.primaryKey !== pk) return
+      this.tags = t
+      this.build()
+      this.store.bump()
+    }).catch(() => undefined)
   }
 
   openTags(): void {

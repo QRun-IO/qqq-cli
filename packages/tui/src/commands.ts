@@ -9,11 +9,13 @@
  * Menu entries and `:` commands are the same actions.
  */
 
+import { join } from 'node:path'
 import { createProgram, runCli } from '@qrun-io/qqq-cli/program'
 import { setMouseSetting } from './mouse/settings'
 import { readSplash, setSplashSetting } from './boot-plan'
 import { THEMES } from './theme'
-import { metaHelp, processHelp, tableHelp, applyLiveFix, checkEnvironment, formatReport, buildFilter, readFilePreferences, startDirForSave, startDirForUpload, writeFilePreferences, hasPin, readConfig, readRecents, removePin, setPin, writeConfig, writeIdleMinutes, writeTheme, readIdleMinutes, type QueryFilter } from '@qrun-io/qqq-core'
+import { configDir, metaHelp, processHelp, tableHelp, applyLiveFix, checkEnvironment, formatReport, buildFilter, readFilePreferences, startDirForSave, startDirForUpload, writeFilePreferences, hasPin, readConfig, readRecents, removePin, setPin, writeConfig, writeIdleMinutes, writeTheme, readIdleMinutes, type QueryFilter } from '@qrun-io/qqq-core'
+import { realtimeEvents } from './saver/model'
 import { openApp, openForm, openProcess, openRecord, openTable, permits } from './nav'
 import { ChoiceOverlay, PromptOverlay } from './overlays/basic'
 import { CommandLineOverlay, HelpOverlay, MenuOverlay, PaletteOverlay } from './overlays/center'
@@ -560,7 +562,7 @@ export class Commands implements CommandsLike {
 
   setPin(): void {
     const s = this.store
-    const ask = () => s.open(new PromptOverlay(s, 'Set a screen-lock PIN', 'At least 4 characters. Only a salted hash is kept in ~/.config/qqq/config.json.', (pin) => {
+    const ask = () => s.open(new PromptOverlay(s, 'Set a screen-lock PIN', `At least 4 characters. Only a salted hash is kept in ${join(configDir(), 'config.json')}.`, (pin) => {
       s.open(new PromptOverlay(s, 'Repeat the PIN', '', (again) => {
         if (pin !== again) return s.flash('the PINs differ; not set', 'error')
         try {
@@ -578,7 +580,10 @@ export class Commands implements CommandsLike {
   removePin(): void {
     const s = this.store
     if (!hasPin()) return s.flash('no PIN is set')
-    s.open(new PromptOverlay(s, 'Remove the PIN: current PIN', '', (cur) => s.flash(removePin(cur) ? 'PIN removed' : 'wrong PIN', removePin.length ? 'info' : 'info'), '', { masked: true }))
+    s.open(new PromptOverlay(s, 'Remove the PIN: current PIN', '', (cur) => {
+      const ok = removePin(cur)
+      s.flash(ok ? 'PIN removed' : 'wrong PIN', ok ? 'info' : 'error')
+    }, '', { masked: true }))
   }
 
   jobs(): void {
@@ -619,9 +624,12 @@ export class Commands implements CommandsLike {
     const deps = s.signInDeps
     if (!deps) return s.flash('cannot switch here', 'error')
     s.dispose()
+    realtimeEvents.reset()
     s.client = undefined
     s.meta = undefined
     s.sidebar = undefined
+    s.assistant = undefined
+    s.assistantOpen = false
     s.overlays = []
     s.refreshMetaOnConnect = true
     history.record(s, { kind: 'server', summary: `Switched to ${target.name} (${target.server})`, command: `:profile ${target.name}` })
@@ -642,9 +650,13 @@ export class Commands implements CommandsLike {
       history.record(s, { kind: 'auth', summary: `Signed out of ${target.server}` })
       import('@qrun-io/qqq-core').then(({ deleteLogin }) => deleteLogin(deps.secrets(), target)).finally(() => {
         s.dispose()
+        realtimeEvents.reset()
         s.client = undefined
         s.meta = undefined
         s.sidebar = undefined
+        s.assistant = undefined
+        s.assistantOpen = false
+        s.overlays = []
         while (s.routes.length) s.routes.pop()
         s.push(new SignInScreen(s, deps, target, note))
       })
@@ -682,12 +694,23 @@ export class Commands implements CommandsLike {
           { label: 'Sign out here', value: 'here', detail: 'end the server session' },
           { label: 'Sign out and end the Auth0 session', value: 'provider', detail: 'v2/logout in the browser' },
         ], (how) => {
-          void s.client?.call('logout').catch(() => undefined).finally(async () => {
+          void s.client?.call('logout').catch(() => undefined).finally(() => {
             if (how === 'here') return finish('signed out')
-            const [{ getAuthenticationMetaData }, { auth0LogoutUrl, auth0Values }] = await Promise.all([import('@qrun-io/qqq-ui-api-client'), import('./auth0')])
-            const url = auth0LogoutUrl(auth0Values((await getAuthenticationMetaData(target.server, deps.fetch)).values as Record<string, unknown> | undefined))
-            if (process.env.QQQ_UI_NO_BROWSER !== '1') void import('@qrun-io/qqq-cli/browser-login').then(({ openInBrowser }) => openInBrowser(url))
-            finish(`signed out; ending the Auth0 session in the browser (${url})`)
+            void (async () => {
+              let note = 'signed out'
+              try {
+                const [{ getAuthenticationMetaData }, { auth0LogoutUrl, auth0Values }] = await Promise.all([import('@qrun-io/qqq-ui-api-client'), import('./auth0')])
+                const url = auth0LogoutUrl(auth0Values((await getAuthenticationMetaData(target.server, deps.fetch)).values as Record<string, unknown> | undefined))
+                if (process.env.QQQ_UI_NO_BROWSER !== '1') {
+                  const { openInBrowser } = await import('@qrun-io/qqq-cli/browser-login')
+                  openInBrowser(url)
+                }
+                note = `signed out; ending the Auth0 session in the browser (${url})`
+              } catch (e) {
+                note = `signed out; could not open Auth0 logout: ${errorText(e)}`
+              }
+              finish(note)
+            })()
           })
         }))
         return
@@ -743,12 +766,12 @@ export class Commands implements CommandsLike {
     } catch {
       // no recents
     }
-    out.push({ section: 'Go to', label: 'Favorites', disabled: s.extensions.has('collaboration') ? undefined : 'needs the collaboration extension' })
+    out.push({ section: 'Go to', label: 'Favorites', disabled: s.extensions.has('collaboration') ? 'not yet implemented in qqq ui (use :api)' : 'needs the collaboration extension' })
     // Work
     out.push({ section: 'Work', label: 'Jobs', detail: `active ${s.status.jobs}`, command: 'jobs', disabled: (s.version?.features ?? []).includes('durableJobs') ? undefined : 'n/a: the server lists no jobs', run: () => this.jobs() })
     out.push({ section: 'Work', label: 'Print jobs', detail: s.status.print, command: 'printjobs', disabled: s.extensions.has('printing') ? undefined : 'needs the printing extension', run: () => openPrintJobs(s) })
-    out.push({ section: 'Work', label: 'Notifications', disabled: s.extensions.has('alerts') ? undefined : 'needs the alerts extension' })
-    out.push({ section: 'Work', label: 'My work', disabled: s.extensions.has('collaboration') ? undefined : 'needs the collaboration extension' })
+    out.push({ section: 'Work', label: 'Notifications', disabled: s.extensions.has('alerts') ? 'not yet implemented in qqq ui (use :api)' : 'needs the alerts extension' })
+    out.push({ section: 'Work', label: 'My work', disabled: s.extensions.has('collaboration') ? 'not yet implemented in qqq ui (use :api)' : 'needs the collaboration extension' })
     out.push({ section: 'Work', label: 'History', command: 'history', detail: 'everything you did, CLI and TUI', run: () => openHistory(s) })
     out.push(...sqlMenuEntries(s))
     out.push({ id: 'work:assistant', section: 'Work', label: 'Assistant', key: 'F12', command: 'ask <question>', detail: 'F12 assistant (Ctrl+G too): ask about your data, with this screen as context', disabled: s.extensions.has('assistant') ? undefined : 'needs the assistant extension (qbit-assistant)', run: () => s.openAssistant() })
@@ -761,7 +784,14 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Connection', label: 'Switch profile…', command: 'profile', run: () => this.chooseProfile() })
     out.push({ section: 'Connection', label: 'Connect to another server…', command: 'server <url>', run: () => s.open(new PromptOverlay(s, 'Connect to a server', 'The server URL.', (u) => this.switchServer(u.trim()), 'http://localhost:8077')) })
     out.push({ section: 'Connection', label: 'Refresh metadata', run: () => s.run(s.client!.metaData(true), (m) => { s.setMeta(m); s.client!.clearCaches(); s.flash('metadata refreshed') }) })
-    out.push({ section: 'Connection', label: 'Copy connection details', run: () => s.message(this.connectionText(), 'info', 'Connection (select the text to copy)') })
+    out.push({
+      section: 'Connection', label: 'Copy connection details', run: () => {
+        const text = this.connectionText()
+        const how = s.copyText(text)
+        if (how) s.flash(`copied connection details (${how})`)
+        else s.message(text, 'info', 'Connection (select the text to copy)')
+      },
+    })
     out.push({ section: 'Connection', label: 'Sign out', command: 'signout', run: () => this.signOut() })
     // Settings
     out.push({ id: 'settings:theme', section: 'Settings', label: `Theme: ${s.settings.theme}`, command: 'theme <name>', run: () => this.themePicker() })

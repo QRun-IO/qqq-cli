@@ -161,19 +161,33 @@ export function clientFor(t: Target): UiApiClient {
   })
 }
 
-/** A fetch that adds the target's authentication and client channel, for calls outside the typed client. */
+/** A fetch that adds the target's authentication and client channel, refreshing once on 401. */
 export function authenticatedFetch(t: Target): typeof fetch {
-  return async (input, init) => {
-    const request = new Request(input as RequestInfo, init)
+  const send = async (request: Request, force: boolean): Promise<Response> => {
     request.headers.set('X-QQQ-Client', CLIENT_CHANNEL)
     const cookie = await sessionCookieHeaderFor(t)
     if (cookie) {
-      request.headers.set('Cookie', cookie)
+      const existing = request.headers.get('Cookie')
+      request.headers.set('Cookie', existing ? `${existing}; ${cookie}` : cookie)
     } else {
-      const token = await currentToken(t)
+      const token = await currentToken(t, force)
       if (token) request.headers.set('Authorization', `Bearer ${token}`)
     }
     return fetch(request)
+  }
+  return async (input, init) => {
+    const retryable = init?.body !== undefined ? typeof init.body === 'string' : !(input instanceof Request && input.body !== null)
+    const request = new Request(input as RequestInfo, init)
+    const retryClone = retryable ? request.clone() : undefined
+    const response = await send(request, false)
+    if (response.status !== 401 || !retryClone || process.env.QQQ_TOKEN) return response
+    const login = await getLogin(t).catch(() => undefined)
+    if (!login || login.kind === 'session' || !login.tokens.refreshToken) return response
+    try {
+      return await send(retryClone, true)
+    } catch {
+      return response
+    }
   }
 }
 

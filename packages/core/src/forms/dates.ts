@@ -52,16 +52,26 @@ export type DateKind = 'DATE' | 'DATE_TIME'
 /** Regions whose calendars start the week on Sunday (CLDR firstDay=sun, the common ones). */
 const SUNDAY_REGIONS = new Set(['US', 'CA', 'MX', 'BR', 'JP', 'KR', 'TW', 'HK', 'IL', 'PH', 'IN', 'ZA', 'AU', 'SA', 'PE', 'CO', 'VE', 'GT', 'HN', 'PA', 'DO', 'PR', 'TH', 'ID', 'KE'])
 
-/** The locale people chose for times in the environment (`en_US.UTF-8` → `en-US`), or undefined. */
+/** The locale people chose for times in the environment (`en_US.UTF-8` → `en-US`), or the runtime locale on Windows. */
 export function localeFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const raw = env.LC_ALL || env.LC_TIME || env.LANG
-  if (!raw || raw === 'C' || raw === 'POSIX') return undefined
-  const tag = raw.split('.')[0]!.split('@')[0]!.replace('_', '-')
-  try {
-    return Intl.getCanonicalLocales(tag)[0]
-  } catch {
-    return undefined
+  if (raw) {
+    if (raw === 'C' || raw === 'POSIX') return undefined
+    const tag = raw.split('.')[0]!.split('@')[0]!.replace('_', '-')
+    try {
+      return Intl.getCanonicalLocales(tag)[0]
+    } catch {
+      return undefined
+    }
   }
+  if (process.platform === 'win32' && env === process.env) {
+    try {
+      return new Intl.DateTimeFormat().resolvedOptions().locale
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
 }
 
 /** The settings in effect: what was saved, then the locale, then the defaults (ISO, 24-hour, Monday). */

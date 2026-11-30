@@ -104,10 +104,13 @@ export class PaletteOverlay implements Overlay {
   onKey(key: Key): void {
     const { groups, total } = this.groups()
     const { rows, selectable } = paletteRows(groups)
-    if (key.name === 'escape') return this.store.closeOverlay(this)
-    if (key.name === 'down') this.index = Math.min(selectable.length - 1, this.index + 1)
+    if (key.name === 'escape') {
+      clearTimeout(this.timer)
+      return this.store.closeOverlay(this)
+    }
+    if (key.name === 'down') this.index = Math.min(Math.max(0, selectable.length - 1), this.index + 1)
     else if (key.name === 'up') this.index = Math.max(0, this.index - 1)
-    else if (key.name === 'pagedown') this.index = Math.min(selectable.length - 1, this.index + 10)
+    else if (key.name === 'pagedown') this.index = Math.min(Math.max(0, selectable.length - 1), this.index + 10)
     else if (key.name === 'pageup') this.index = Math.max(0, this.index - 10)
     else if (key.name === 'return') {
       const it = rows[selectable[this.index] ?? -1]?.item

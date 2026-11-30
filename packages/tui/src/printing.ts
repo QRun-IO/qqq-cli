@@ -437,8 +437,12 @@ function saveInstead(store: AppStore, target: PrintTarget): void {
   if (!text.trim()) return store.flash(`Print: ${why}, and there is nothing on the screen to save.`, 'error')
   const title = target.kind === 'record' ? target.what : target.kind === 'text' ? target.title : target.grid.label
   saveFile(store, `Print: ${why}. Save the screen as text`, exportFileName(title.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'screen', 'txt'), (path) => {
-    writeFileSync(path, text + '\n')
-    store.message(`Saved the screen to ${path}.`, 'info', 'Print')
+    try {
+      writeFileSync(path, text + '\n')
+      store.message(`Saved the screen to ${path}.`, 'info', 'Print')
+    } catch (e) {
+      store.error(e)
+    }
   })
 }
 

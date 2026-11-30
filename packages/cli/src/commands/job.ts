@@ -5,7 +5,7 @@
 
 import type { Command } from 'commander'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
-import type { Context } from '../context.js'
+import { io, type Context } from '../context.js'
 import { countFooter, instantText, positiveInt, type Json } from './shared.js'
 
 function noJobs(error: unknown): never {
@@ -42,25 +42,43 @@ export function registerJob(program: Command, ctx: () => Context): void {
     .action(async (jobId: string, options: { follow?: boolean }) => {
       const c = ctx()
       let afterLogId: string | undefined
-      for (;;) {
-        const result = await c.call('getJobProgress', { path: { jobId }, query: { afterLogId, logLimit: '200' } }).catch(noJobs)
-        const data = result.data as Json
-        const lines = (data.log ?? data.lines ?? []) as Json[]
-        for (const line of lines) {
-          console.log(`${instantText(line.timestamp ?? line.at ?? '', c.dateTimeDisplay)}  ${line.level ?? 'info'}  ${line.message ?? ''}`.trim())
-          afterLogId = String(line.id ?? line.logId ?? afterLogId ?? '')
+      const abort = new AbortController()
+      const onSigint = () => abort.abort()
+      if (options.follow) process.on('SIGINT', onSigint)
+      try {
+        for (;;) {
+          if (abort.signal.aborted) { process.exitCode = 130; break }
+          const result = await c.call('getJobProgress', { path: { jobId }, query: { afterLogId, logLimit: '200' } }).catch(noJobs)
+          const data = result.data as Json
+          const lines = (data.log ?? data.lines ?? []) as Json[]
+          for (const line of lines) {
+            if (c.format === 'json') io.out(JSON.stringify(line) + '\n')
+            else io.out(`${instantText(line.timestamp ?? line.at ?? '', c.dateTimeDisplay)}  ${line.level ?? 'info'}  ${line.message ?? ''}`.trim() + '\n')
+            afterLogId = String(line.id ?? line.logId ?? afterLogId ?? '')
+          }
+          const status = String(data.status ?? data.state ?? '')
+          if (!options.follow || /\b(complete|completed|error|fail|failed|cancel|cancelled|canceled)\b/i.test(status)) {
+            if (status) c.note(`status: ${status}`)
+            break
+          }
+          await new Promise<void>((resolve) => {
+            if (abort.signal.aborted) { resolve(); return }
+            const done = () => { clearTimeout(t); abort.signal.removeEventListener('abort', done); resolve() }
+            const t = setTimeout(done, 1000)
+            abort.signal.addEventListener('abort', done, { once: true })
+          })
         }
-        const status = String(data.status ?? data.state ?? '')
-        if (!options.follow || /complete|error|fail|cancel/i.test(status)) {
-          if (status) c.note(`status: ${status}`)
-          break
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1000))
+      } finally {
+        if (options.follow) process.off('SIGINT', onSigint)
       }
     })
 
-  job.command('cancel <jobId>').description('Cancel a job.').action(async (jobId: string) => {
+  job.command('cancel <jobId>').description('Cancel a job (asks first; --yes skips the question).').action(async (jobId: string) => {
     const c = ctx()
+    if (!(await c.confirm(`Cancel job ${jobId}?`))) {
+      c.note('Not cancelled.')
+      return
+    }
     const result = await c.call('cancelJob', { path: { jobId } }).catch(noJobs)
     c.print({ data: result.data ?? {}, rows: [{ cancelled: jobId }], columns: ['cancelled'] })
   })

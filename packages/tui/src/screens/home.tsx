@@ -245,6 +245,7 @@ export class HomeScreen implements Screen {
   onKey(key: Key): boolean {
     // the search line is first on Home: typing starts a search on the Search screen
     const ch = charOf(key)
+    if (this.store.singleKeys && ch === 'v') return false
     if (isPrintable(key) && ch && /^[\p{L}\p{N}"'#@_*-]$/u.test(ch)) {
       this.store.commands().search(ch)
       return true

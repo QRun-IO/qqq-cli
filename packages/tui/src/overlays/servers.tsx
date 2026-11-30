@@ -238,6 +238,7 @@ export class ProfileFormOverlay implements Overlay {
   busy = false
   /** The last save found the server unreachable: the next save keeps it anyway. */
   private force = false
+  private closed = false
 
   constructor(private store: AppStore, private model: ServersModel, readonly editing: string | undefined, private onSaved: (name: string, message: string) => void) {
     const input = model.inputOf(editing)
@@ -255,9 +256,12 @@ export class ProfileFormOverlay implements Overlay {
   }
 
   onKey(key: Key): void {
+    if (key.name === 'escape') {
+      this.closed = true
+      return this.store.closeOverlay(this)
+    }
     if (this.busy) return
     const f = FIELDS[this.field]!.name
-    if (key.name === 'escape') return this.store.closeOverlay(this)
     if ((key.ctrl && key.name === 's') || (key.name === 'return' && this.field === FIELDS.length - 1)) return void this.save()
     if (key.name === 'down' || key.name === 'return' || (key.name === 'tab' && !key.shift)) this.field = Math.min(FIELDS.length - 1, this.field + 1)
     else if (key.name === 'up' || (key.name === 'tab' && key.shift)) this.field = Math.max(0, this.field - 1)
@@ -280,6 +284,7 @@ export class ProfileFormOverlay implements Overlay {
     this.store.bump()
     try {
       const result = await this.model.check(input, this.editing, this.force)
+      if (this.closed) return
       if (!result.ok) {
         this.status = result.unreachable ? `${result.error}; Ctrl+S again saves anyway` : result.error
         this.statusKind = 'error'

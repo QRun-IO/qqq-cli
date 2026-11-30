@@ -155,10 +155,16 @@ export function registerHistory(program: Command, ctx: () => Context): void {
         c.note('not run')
         return
       }
+      const hasTargetFlag = argv.some((a) => a === '-p' || a === '--profile' || a === '--server' || /^--(profile|server)=/.test(a))
+      const runArgv = [...argv]
+      if (!hasTargetFlag) {
+        if (c.options.profile) runArgv.unshift('--profile', c.options.profile)
+        if (c.options.server) runArgv.unshift('--server', c.options.server)
+      }
       c.note(command)
-      invocation.argv = argv
+      invocation.argv = runArgv
       const { createProgram } = await import('../program.js')
-      await createProgram().parseAsync(argv, { from: 'user' })
+      await createProgram().parseAsync(runArgv, { from: 'user' })
     })
 
   history.command('clear')

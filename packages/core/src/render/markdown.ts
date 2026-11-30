@@ -189,7 +189,7 @@ export function inlineText(parts: MdInline[], link: (part: MdInline) => string =
 /** Word-wraps plain text to a width (long words are cut); `indent` goes before continuation lines. */
 export function wrapPlain(text: string, width: number, first = '', rest = first): string[] {
   const out: string[] = []
-  const w = Math.max(4, width)
+  const w = Math.max(4, width, first.length + 1, rest.length + 1)
   let line = first
   let empty = true
   for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -201,7 +201,7 @@ export function wrapPlain(text: string, width: number, first = '', rest = first)
     }
     let piece = word
     while ((empty ? line.length : line.length + 1) + piece.length > w && piece.length > w - prefixLen) {
-      const room = w - line.length - (empty ? 0 : 1)
+      const room = Math.max(1, w - line.length - (empty ? 0 : 1))
       line += (empty ? '' : ' ') + piece.slice(0, room)
       out.push(line)
       line = rest

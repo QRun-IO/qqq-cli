@@ -67,6 +67,7 @@ const noop: PresenceSource = {
 let source: PresenceSource = noop
 
 export function setPresenceSource(next: PresenceSource | undefined): void {
+  if (source !== next) source.enter?.(undefined)
   source = next ?? noop
 }
 
@@ -114,6 +115,7 @@ export function collaborationPresence(registry: ExtensionRegistry, client: TuiCl
       collab.joinPresence(kind === 'record' ? { table, pk: pk.join(':') } : { table }, {
         perConnection: true,
         onChange: (state) => {
+          if (current !== entry) return
           const everyone = state.people.map((p) => ({
             name: p.name, since: p.since.toISOString(), mode: p.mode, fieldName: p.fieldName, self: p.name === selfName,
             ...(p.connections && p.connections > 1 ? { connections: p.connections } : {}),
@@ -123,7 +125,10 @@ export function collaborationPresence(registry: ExtensionRegistry, client: TuiCl
           entry.value = { count: people.length, people, everyone }
           notify()
         },
-      }).then((h) => { entry.handle = h }).catch(() => undefined)
+      }).then((h) => {
+        if (current === entry) entry.handle = h
+        else void h.stop()
+      }).catch(() => undefined)
     },
   }
 }

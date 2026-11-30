@@ -526,6 +526,8 @@ export class Printing {
   /** Prints a table list (needs printing 2.1); returns the job and the server's row-limit note. */
   async printTableList(request: TableListRequest): Promise<PrintOutcome> {
     this.require()
+    const copies = request.copies ?? 1
+    if (!Number.isInteger(copies) || copies < 1 || copies > 100) throw new Error('copies must be 1 to 100')
     const values = await this.transport.runProcess(TABLE_LIST_PROCESS, { values: tableListValues(request), recordIds: [] })
     return { jobIds: jobIdsOf(values), message: values.printingMessage === undefined ? undefined : String(values.printingMessage), truncated: values.printingTruncated === true || values.printingTruncated === 'true' }
   }
@@ -534,7 +536,9 @@ export class Printing {
   async printText(request: TextRequest): Promise<PrintOutcome> {
     this.require()
     if (!request.text.trim()) throw new Error('nothing to print: the text is empty')
-    const values = await this.transport.runProcess(TEXT_PROCESS, { values: { ...chromeValues(request.chrome), title: request.title, ...(request.subtitle ? { subtitle: request.subtitle } : {}), text: request.text, ...(request.sections?.length ? { sections: JSON.stringify(request.sections) } : {}), orientation: request.orientation ?? 'PORTRAIT', pageSize: 'LETTER', [PRINTER_FIELD]: request.printer, [COPIES_FIELD]: request.copies ?? 1 }, recordIds: [] })
+    const copies = request.copies ?? 1
+    if (!Number.isInteger(copies) || copies < 1 || copies > 100) throw new Error('copies must be 1 to 100')
+    const values = await this.transport.runProcess(TEXT_PROCESS, { values: { ...chromeValues(request.chrome), title: request.title, ...(request.subtitle ? { subtitle: request.subtitle } : {}), text: request.text, ...(request.sections?.length ? { sections: JSON.stringify(request.sections) } : {}), orientation: request.orientation ?? 'PORTRAIT', pageSize: 'LETTER', [PRINTER_FIELD]: request.printer, [COPIES_FIELD]: copies }, recordIds: [] })
     return { jobIds: jobIdsOf(values) }
   }
 
@@ -575,8 +579,14 @@ export class Printing {
       }
       if ((jobs.length >= ids.length && jobs.every((j) => isFinalJobState(j.status))) || Date.now() >= deadline || options.signal?.aborted) return jobs
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, interval)
-        options.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        if (options.signal?.aborted) { resolve(); return }
+        const done = () => {
+          clearTimeout(timer)
+          options.signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        const timer = setTimeout(done, interval)
+        options.signal?.addEventListener('abort', done, { once: true })
       })
     }
   }

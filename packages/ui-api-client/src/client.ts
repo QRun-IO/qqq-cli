@@ -47,7 +47,8 @@ export function createUiApiClient(options: UiApiClientOptions): UiApiClient {
       const attempt = request.clone()
       const session = await options.sessionCookie?.()
       if (session) {
-        attempt.headers.set('Cookie', `sessionUUID=${session}`)
+        const existing = attempt.headers.get('Cookie')
+        attempt.headers.set('Cookie', existing ? `${existing}; sessionUUID=${session}` : `sessionUUID=${session}`)
       } else {
         const token = await options.token?.()
         if (token) attempt.headers.set('Authorization', `Bearer ${token}`)

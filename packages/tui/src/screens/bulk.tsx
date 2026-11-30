@@ -66,6 +66,7 @@ export class BulkScreen implements Screen {
   canGoBack = false
   private abort = new AbortController()
   private resolve?: (value: unknown) => void
+  private reject?: (reason: unknown) => void
   // edit form
   private session?: FormSession
   private enabled = new Set<string>()
@@ -108,11 +109,16 @@ export class BulkScreen implements Screen {
 
   dispose(): void {
     this.abort.abort()
+    const reject = this.reject
+    this.resolve = undefined
+    this.reject = undefined
+    reject?.(new Error('cancelled'))
   }
 
   private answer(value: unknown): void {
     const r = this.resolve
     this.resolve = undefined
+    this.reject = undefined
     this.problems = []
     this.phase = 'running'
     this.build()
@@ -125,7 +131,10 @@ export class BulkScreen implements Screen {
     this.problems = []
     this.build()
     this.store.bump()
-    return new Promise<T>((resolve) => { this.resolve = resolve as (v: unknown) => void })
+    return new Promise<T>((resolve, reject) => {
+      this.resolve = resolve as (v: unknown) => void
+      this.reject = reject
+    })
   }
 
   private start(): void {

@@ -8,7 +8,7 @@ import { Option } from 'commander'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chipAnsi, deniedTableReason, parseColumnList, displayDateTime, type TableAction, readFilePreferences, safeFileName, saveDownload, valueText as recordValueText, type DisplayOptions, type FieldMeta, type RecordLike } from '@qrun-io/qqq-core'
+import { chipAnsi, deniedTableReason, parseColumnList, displayDateTime, type TableAction, readFilePreferences, resolveWindowsPowerShell, safeFileName, saveDownload, valueText as recordValueText, type DisplayOptions, type FieldMeta, type RecordLike } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { UsageError } from '../context.js'
 
@@ -197,24 +197,35 @@ export function editFileName(name: string): string {
 /**
  * Runs the editor command on a file. $VISUAL / $EDITOR is a command line (`code --wait`), so it
  * goes through a shell; the path never becomes part of that command text: on POSIX it is the
- * shell's `$1` (as git runs its editor), on Windows the quoted `%QQQ_EDIT_FILE%` variable (a
- * Windows path cannot hold the `"` that would end the quotes).
+ * shell's `$1` (as git runs its editor), on Windows the quoted `%QQQ_EDIT_FILE%` variable wrapped
+ * with `cmd /d /s /c "..."` so quoted editor paths like `"C:\Program Files\...\code.exe" --wait`
+ * keep their quotes intact.
  */
 export function runEditor(editor: string, path: string): ReturnType<typeof spawnSync> {
-  if (process.platform === 'win32') return spawnSync(`${editor} "%QQQ_EDIT_FILE%"`, { stdio: 'inherit', shell: true, env: { ...process.env, QQQ_EDIT_FILE: path } })
+  if (process.platform === 'win32') {
+    const comspec = process.env.ComSpec || 'cmd.exe'
+    return spawnSync(comspec, ['/d', '/s', '/c', `"${editor} "%QQQ_EDIT_FILE%""`], {
+      stdio: 'inherit',
+      windowsVerbatimArguments: true,
+      env: { ...process.env, QQQ_EDIT_FILE: path },
+    })
+  }
   return spawnSync('/bin/sh', ['-c', `${editor} "$1"`, 'qqq-editor', path], { stdio: 'inherit' })
 }
 
-/** Opens $VISUAL / $EDITOR (else vi) on a text and returns what was saved. */
+/** Opens $VISUAL / $EDITOR (else notepad on Windows, vi on POSIX) on a text and returns what was saved. */
 export function editText(text: string, name: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'qqq-edit-'))
   const path = join(dir, editFileName(name))
+  const hadCrLf = text.includes('\r\n')
   try {
     writeFileSync(path, text, { mode: 0o600 })
-    const editor = process.env.VISUAL || process.env.EDITOR || 'vi'
+    const editor = process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi')
     const result = runEditor(editor, path)
+    if (result.error) throw new UsageError(`Cannot start ${editor}: ${result.error.message}; nothing was stored.`)
     if (result.status !== 0) throw new UsageError(`${editor} exited with ${result.status ?? result.signal}; nothing was stored.`)
-    return readFileSync(path, 'utf8')
+    const edited = readFileSync(path, 'utf8')
+    return process.platform === 'win32' && !hadCrLf ? edited.replace(/\r\n/g, '\n') : edited
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -226,18 +237,32 @@ export function useColor(format: string): boolean {
 }
 
 /**
- * Puts text on the clipboard: pbcopy (macOS), clip (Windows), wl-copy or xclip/xsel (Linux), else
- * the OSC 52 escape to the terminal (most terminals and tmux accept it). Returns how.
+ * Puts text on the clipboard: pbcopy (macOS), PowerShell Set-Clipboard or clip (Windows),
+ * wl-copy or xclip/xsel (Linux), else the OSC 52 escape to the terminal (most terminals and tmux
+ * accept it). Returns how.
  */
 export function copyToClipboard(text: string): string {
-  const tries: Array<[string, string[]]> = process.platform === 'darwin' ? [['pbcopy', []]]
-    : process.platform === 'win32' ? [['clip', []]]
+  if (process.platform === 'win32') {
+    // PowerShell Set-Clipboard reads UTF-8 from standard input without mojibake (unlike clip.exe on non-ASCII text).
+    const ps = resolveWindowsPowerShell(process.env)
+    if (ps) {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH'))
+      const script = '$utf8 = [Text.UTF8Encoding]::new($false); $s = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8).ReadToEnd(); Set-Clipboard -Value $s'
+      const result = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], { input: text, stdio: ['pipe', 'ignore', 'ignore'], env, windowsHide: true, timeout: 10000 })
+      if (result.status === 0) return 'with Set-Clipboard'
+    }
+    const clip = spawnSync('clip', [], { input: text, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+    if (clip.status === 0) return 'with clip'
+  } else {
+    const tries: Array<[string, string[]]> = process.platform === 'darwin'
+      ? [['pbcopy', []]]
       : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]]
-  for (const [cmd, args] of tries) {
-    const result = spawnSync(cmd, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] })
-    if (result.status === 0) return `with ${cmd}`
+    for (const [cmd, args] of tries) {
+      const result = spawnSync(cmd, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] })
+      if (result.status === 0) return `with ${cmd}`
+    }
   }
-  if (!process.stderr.isTTY) throw new UsageError('No clipboard tool (pbcopy, clip, wl-copy, xclip, xsel) and no terminal for OSC 52.')
+  if (!process.stderr.isTTY) throw new UsageError('No clipboard tool (pbcopy, Set-Clipboard/clip, wl-copy, xclip, xsel) and no terminal for OSC 52.')
   process.stderr.write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`)
   return 'through the terminal (OSC 52)'
 }

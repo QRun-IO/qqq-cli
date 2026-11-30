@@ -10,6 +10,7 @@
  */
 
 import { createInterface, type Interface } from 'node:readline/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { ChoiceError, isMissingValue, type FieldMeta, type FormSession } from '@qrun-io/qqq-core'
 import { UsageError } from './context.js'
 
@@ -137,36 +138,77 @@ async function promptField(rl: Interface, out: NodeJS.WritableStream, session: F
 }
 
 /** Asks for a secret on the terminal without echoing it (a password). */
-export async function askHidden(text: string, options: { out?: NodeJS.WritableStream; input?: NodeJS.ReadableStream } = {}): Promise<string> {
+export async function askHidden(text: string, options: { out?: NodeJS.WritableStream; input?: NodeJS.ReadableStream; signal?: AbortSignal } = {}): Promise<string> {
   const input = (options.input ?? process.stdin) as NodeJS.ReadStream
   const out = options.out ?? process.stderr
   if (!input.isTTY) throw new UsageError('This question needs a terminal.')
   out.write(text)
   return await new Promise<string>((resolve, reject) => {
     let value = ''
+    let settled = false
+    let esc: 'none' | 'esc' | 'csi' | 'ss3' = 'none'
+    const decoder = new StringDecoder('utf8')
     const wasRaw = input.isRaw
     input.setRawMode?.(true)
     input.resume()
-    const done = (error?: Error) => {
+    const cleanup = () => {
       input.setRawMode?.(wasRaw)
       input.pause()
       input.off('data', onData)
+      input.off('end', onEnd)
+      input.off('close', onEnd)
+      options.signal?.removeEventListener('abort', onAbort)
       out.write('\n')
+    }
+    const done = (error?: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
       if (error) reject(error)
       else resolve(value)
     }
-    const onData = (chunk: Buffer) => {
-      for (const ch of chunk.toString('utf8')) {
+    const onEnd = () => done(new UsageError('No answer (end of input).'))
+    const onAbort = () => done(Object.assign(new Error('The operation was aborted.'), { code: 'ABORT_ERR' }))
+    if (options.signal?.aborted) { onAbort(); return }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    const onData = (chunk: Buffer | string) => {
+      const str = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      for (const ch of str) {
+        if (esc === 'esc') {
+          if (ch === '[') { esc = 'csi'; continue }
+          if (ch === 'O') { esc = 'ss3'; continue }
+          esc = 'none'
+          continue
+        }
+        if (esc === 'csi') {
+          if (ch >= '@' && ch <= '~') esc = 'none'
+          continue
+        }
+        if (esc === 'ss3') {
+          esc = 'none'
+          continue
+        }
+        if (ch === '\x1b') { esc = 'esc'; continue }
         if (ch === '\r' || ch === '\n') return done()
         if (ch === '\u0003') {
-          done()
-          process.exit(130)
+          if (settled) return
+          settled = true
+          cleanup()
+          if (process.listenerCount('SIGINT') > 0) {
+            process.emit('SIGINT', 'SIGINT')
+            reject(Object.assign(new Error('The operation was aborted.'), { code: 'ABORT_ERR' }))
+          } else {
+            process.exit(130)
+          }
+          return
         }
-        if (ch === '\u0004') return done(new UsageError('No answer (end of input).'))
-        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1)
-        else value += ch
+        if (ch === '\u0004' || (process.platform === 'win32' && ch === '\u001a')) return done(new UsageError('No answer (end of input).'))
+        if (ch === '\u007f' || ch === '\b') value = [...value].slice(0, -1).join('')
+        else if (ch >= ' ') value += ch
       }
     }
     input.on('data', onData)
+    input.once('end', onEnd)
+    input.once('close', onEnd)
   })
 }

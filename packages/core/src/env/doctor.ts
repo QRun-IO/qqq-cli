@@ -92,15 +92,22 @@ export const CONF_MARK_BEGIN = '# >>> qqq ui: let full-screen programs have thei
 export const CONF_MARK_END = '# <<< qqq ui <<<'
 
 /** Detects the terminal program from the environment. */
-export function detectTerminal(env: NodeJS.ProcessEnv = process.env): string {
+export function detectTerminal(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
   if (env.WT_SESSION) return 'Windows Terminal'
   if (env.KITTY_WINDOW_ID || /kitty/.test(env.TERM ?? '')) return 'kitty'
   if (env.WEZTERM_PANE || env.TERM_PROGRAM === 'WezTerm') return 'WezTerm'
+  if (env.TERM_PROGRAM === 'ghostty' || /ghostty/.test(env.TERM ?? '')) return 'Ghostty'
+  if (env.ALACRITTY_WINDOW_ID || /alacritty/.test(env.TERM ?? '')) return 'Alacritty'
   if (env.TERM_PROGRAM === 'iTerm.app' || env.LC_TERMINAL === 'iTerm2') return 'iTerm2'
   if (env.TERM_PROGRAM === 'Apple_Terminal') return 'Terminal.app'
   if (env.TERM_PROGRAM === 'vscode') return 'VS Code'
-  return env.TERM_PROGRAM || env.TERM || 'unknown'
+  if (env.ConEmuPID) return 'ConEmu'
+  if (env.TERM_PROGRAM === 'mintty' || env.MSYSTEM) return 'Git Bash'
+  return env.TERM_PROGRAM || env.TERM || (platform === 'win32' ? 'Windows Console' : 'unknown')
 }
+
+const TRUECOLOR_TERMINALS = new Set(['Windows Terminal', 'WezTerm', 'kitty', 'Ghostty', 'Alacritty', 'iTerm2', 'VS Code'])
+const WINDOWS_UTF8_TERMINALS = new Set(['Windows Terminal', 'WezTerm', 'kitty', 'Ghostty', 'Alacritty', 'VS Code', 'ConEmu', 'Git Bash'])
 
 export interface CheckOptions {
   env?: NodeJS.ProcessEnv
@@ -114,10 +121,11 @@ export interface CheckOptions {
 /** Runs every check. */
 export function checkEnvironment(options: CheckOptions = {}): Report {
   const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
   const tmux = options.tmux ?? defaultTmux
   const findings: Finding[] = []
   const inTmux = Boolean(env.TMUX)
-  const terminal = detectTerminal(env)
+  const terminal = detectTerminal(env, platform)
   if (inTmux) {
     const outer = tmux(['show-environment', '-g', 'TERM_PROGRAM']).replace(/^TERM_PROGRAM=/, '').trim()
     const bindings = parseRootBindings(tmux(['list-keys', '-T', 'root']))
@@ -139,12 +147,23 @@ export function checkEnvironment(options: CheckOptions = {}): Report {
     if (!/Tc|RGB/.test(overrides)) findings.push({ id: 'tmux-truecolor', level: 'info', message: 'tmux does not pass true color (no Tc or RGB in terminal-overrides/terminal-features); themes fall back to 256 colors.', live: [['set', '-as', 'terminal-overrides', ',*:Tc']], permanent: "set -as terminal-overrides ',*:Tc'" })
     if (outer) findings.push({ id: 'outer-terminal', level: 'ok', message: `tmux runs in ${outer}.` })
   }
-  if (!/truecolor|24bit/i.test(env.COLORTERM ?? '')) findings.push({ id: 'truecolor', level: 'info', message: 'COLORTERM does not announce true color; colors are approximated.' })
-  if (!/UTF-?8/i.test(`${env.LC_ALL ?? ''}${env.LC_CTYPE ?? ''}${env.LANG ?? ''}`)) findings.push({ id: 'unicode', level: 'warn', message: 'The locale is not UTF-8; box drawing and block characters may not show. qqq ui --ascii uses plain characters.', advice: 'export LANG=en_US.UTF-8 (or your locale with .UTF-8), or run qqq ui --ascii' })
+  const hasTrueColor = /truecolor|24bit/i.test(env.COLORTERM ?? '') || (!inTmux && TRUECOLOR_TERMINALS.has(terminal))
+  if (!hasTrueColor) findings.push({ id: 'truecolor', level: 'info', message: 'COLORTERM does not announce true color; colors are approximated.' })
+  const locale = `${env.LC_ALL ?? ''}${env.LC_CTYPE ?? ''}${env.LANG ?? ''}`
+  if (platform === 'win32' && !locale) {
+    if (!WINDOWS_UTF8_TERMINALS.has(terminal)) {
+      findings.push({ id: 'unicode', level: 'warn', message: 'Legacy Windows Console may not display UTF-8 box drawing cleanly; qqq ui --ascii uses plain characters.', advice: 'Use Windows Terminal, or run chcp 65001 (or qqq ui --ascii).' })
+    }
+  } else if (!/UTF-?8/i.test(locale)) {
+    findings.push({ id: 'unicode', level: 'warn', message: 'The locale is not UTF-8; box drawing and block characters may not show. qqq ui --ascii uses plain characters.', advice: platform === 'win32' ? 'Use Windows Terminal, or run chcp 65001 (or qqq ui --ascii).' : 'export LANG=en_US.UTF-8 (or your locale with .UTF-8), or run qqq ui --ascii' })
+  }
+  if (platform === 'win32' && terminal === 'Windows Console' && !inTmux) {
+    findings.push({ id: 'windows-console', level: 'warn', message: 'Running in legacy Windows Console; qqq ui works best in Windows Terminal or another ConPTY terminal.', advice: 'Open qqq ui in Windows Terminal (wt) or VS Code integrated terminal.' })
+  }
   if (options.columns !== undefined && options.rows !== undefined && (options.columns < 80 || options.rows < 24)) findings.push({ id: 'size', level: 'warn', message: `The terminal is ${options.columns}x${options.rows}; qqq ui needs at least 80x24.` })
   if (env.TERM === 'dumb') findings.push({ id: 'dumb', level: 'warn', message: 'TERM is dumb: no alternate screen or cursor control. Use the qqq CLI.' })
   if (terminal === 'Terminal.app') findings.push({ id: 'terminal-app-fkeys', level: 'info', message: 'Terminal.app: F1 to F10 go to macOS unless "Use F1, F2, etc. keys as standard function keys" is on (System Settings › Keyboard), or hold fn.', advice: 'Fallbacks: Esc then 1..0 for F1..F10; every F-key action is also in the F9 menu and on the : command line.' })
-  if ((options.platform ?? process.platform) === 'darwin' && terminal !== 'Terminal.app') findings.push({ id: 'macos-fkeys', level: 'info', message: `macOS: F1 to F12 send media and system keys unless "Use F1, F2, etc. keys as standard function keys" is on (System Settings › Keyboard › Keyboard Shortcuts › Function Keys), or hold fn.${terminal === 'iTerm2' ? ' iTerm2 also binds some F-keys in Profiles › Keys.' : ''}`, advice: 'Fallbacks that always work: Esc then 1..0 (F1..F10), the F9 menu entries and the : command line.' })
+  if (platform === 'darwin' && terminal !== 'Terminal.app') findings.push({ id: 'macos-fkeys', level: 'info', message: `macOS: F1 to F12 send media and system keys unless "Use F1, F2, etc. keys as standard function keys" is on (System Settings › Keyboard › Keyboard Shortcuts › Function Keys), or hold fn.${terminal === 'iTerm2' ? ' iTerm2 also binds some F-keys in Profiles › Keys.' : ''}`, advice: 'Fallbacks that always work: Esc then 1..0 (F1..F10), the F9 menu entries and the : command line.' })
   if (terminal === 'iTerm2') findings.push({ id: 'iterm-page-keys', level: 'info', message: 'iTerm2: if PgUp/PgDn scroll the window instead of reaching qqq ui, set Profiles › Keys › Key Mappings for Page Up/Down to "Send Escape Sequence" ([5~ and [6~), and turn off "Scroll wheel sends arrow keys in alternate screen mode" only if you prefer wheel scrolling.' })
   return { terminal, inTmux, findings }
 }

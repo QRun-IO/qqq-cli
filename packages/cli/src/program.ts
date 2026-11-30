@@ -93,9 +93,12 @@ export function createProgram(): Command {
       const argv: string[] = [...commandArgs]
       for (const option of target.options) {
         const value = options[option.attributeName()]
-        if (value === undefined || value === false) continue
-        // a short-only option (the deprecated -o sort) has no long form
         const flag = (option.long ?? option.short)!
+        if (option.negate) {
+          if (value === false) argv.push(flag)
+          continue
+        }
+        if (value === undefined || value === false) continue
         if (value === true) argv.push(flag)
         else if (Array.isArray(value)) for (const v of value) argv.push(flag, String(v))
         else argv.push(flag, String(value))
@@ -125,14 +128,21 @@ export interface RunCliIo {
  * would ask need their values or --yes. One run at a time.
  */
 export async function runCli(argv: string[], options: RunCliIo): Promise<number> {
-  const saved = { out: io.out, err: io.err, isTTY: io.isTTY, width: io.width, stdoutWrite: process.stdout.write, stderrWrite: process.stderr.write, stdinTTY: Object.getOwnPropertyDescriptor(process.stdin, 'isTTY') }
+  const saved = { out: io.out, err: io.err, isTTY: io.isTTY, width: io.width, exitCode: process.exitCode, stdoutWrite: process.stdout.write, stderrWrite: process.stderr.write, stdinTTY: Object.getOwnPropertyDescriptor(process.stdin, 'isTTY') }
+  process.exitCode = undefined
   io.out = options.stdout
   io.err = options.stderr
   io.isTTY = () => options.isTTY ?? false
   io.width = () => options.width
   // a few commands write to the process streams directly; capture those too while the command runs
-  process.stdout.write = ((chunk: string | Uint8Array) => { options.stdout(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk)); return true }) as typeof process.stdout.write
-  process.stderr.write = ((chunk: string | Uint8Array) => { options.stderr(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk)); return true }) as typeof process.stderr.write
+  const wrapWrite = (sink: (text: string) => void): typeof process.stdout.write => ((chunk: string | Uint8Array, encodingOrCb?: BufferEncoding | ((err?: Error | null) => void), cb?: (err?: Error | null) => void) => {
+    sink(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk))
+    const done = typeof encodingOrCb === 'function' ? encodingOrCb : cb
+    done?.(null)
+    return true
+  }) as typeof process.stdout.write
+  process.stdout.write = wrapWrite(options.stdout)
+  process.stderr.write = wrapWrite(options.stderr)
   Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true, writable: true })
   const program = createProgram()
   try {
@@ -144,7 +154,7 @@ export async function runCli(argv: string[], options: RunCliIo): Promise<number>
     options.stderr(text + '\n')
     return code
   } finally {
-    process.exitCode = undefined
+    process.exitCode = saved.exitCode
     io.out = saved.out
     io.err = saved.err
     io.isTTY = saved.isTTY

@@ -193,7 +193,7 @@ export class SqlRunnerScreen implements Screen {
   }
 
   private load(options: { run?: boolean; notebookId?: number }): void {
-    this.store.client!.data<Capabilities>('sqlWorkbenchGetCapabilities').then((caps) => {
+    this.client.data<Capabilities>('sqlWorkbenchGetCapabilities').then((caps) => {
       this.caps = caps
       this.capsError = undefined
       const backend = this.backendOf()
@@ -598,16 +598,35 @@ export class SqlRunnerScreen implements Screen {
   }
 
   private planKey(key: Key, st: CellState): boolean {
-    if (!st.explain?.plan) return false
-    const lines = planLines(st.explain.plan, st.collapsed)
+    const ex = st.explain
+    if (!ex) return false
+    if (st.raw || !ex.plan) {
+      const raw = (ex.raw ?? '').split('\n')
+      const maxTop = Math.max(0, raw.length - 1)
+      switch (key.name) {
+        case 'up': st.planTop = Math.max(0, st.planTop - 1); return true
+        case 'down': st.planTop = Math.min(maxTop, st.planTop + 1); return true
+        case 'pageup': st.planTop = Math.max(0, st.planTop - 10); return true
+        case 'pagedown': st.planTop = Math.min(maxTop, st.planTop + 10); return true
+        case 'home': st.planTop = 0; return true
+        case 'end': st.planTop = maxTop; return true
+        default:
+          if (charOf(key) === 'r' && ex.plan) {
+            st.raw = false
+            return true
+          }
+          return false
+      }
+    }
+    const lines = planLines(ex.plan, st.collapsed)
     const line = lines[st.planCursor]
     switch (key.name) {
       case 'up': st.planCursor = Math.max(0, st.planCursor - 1); return true
-      case 'down': st.planCursor = Math.min(lines.length - 1, st.planCursor + 1); return true
+      case 'down': st.planCursor = Math.min(Math.max(0, lines.length - 1), st.planCursor + 1); return true
       case 'pageup': st.planCursor = Math.max(0, st.planCursor - 10); return true
-      case 'pagedown': st.planCursor = Math.min(lines.length - 1, st.planCursor + 10); return true
+      case 'pagedown': st.planCursor = Math.min(Math.max(0, lines.length - 1), st.planCursor + 10); return true
       case 'home': st.planCursor = 0; return true
-      case 'end': st.planCursor = lines.length - 1; return true
+      case 'end': st.planCursor = Math.max(0, lines.length - 1); return true
       case 'left': if (line?.hasChildren) st.collapsed.add(line.path); return true
       case 'right': if (line) st.collapsed.delete(line.path); return true
       case 'return': case 'space':
@@ -619,6 +638,7 @@ export class SqlRunnerScreen implements Screen {
       default:
         if (charOf(key) === 'r') {
           st.raw = !st.raw
+          st.planTop = 0
           return true
         }
         return false
@@ -1403,6 +1423,7 @@ export class SqlRunnerScreen implements Screen {
     out.push(<PlainLine key="ph" text={` EXPLAIN${ex.analyze ? ' ANALYZE' : ''} · ${ex.dialect ?? ''}${ex.durationMs !== undefined && ex.durationMs !== null ? ` · ${ex.durationMs} ms` : ''} · ${st.raw ? 'raw text (r tree)' : '←→ fold · r raw text'}`} width={iw} fg={t.dim} />)
     if (st.raw || !ex.plan) {
       const raw = (ex.raw ?? '').split('\n')
+      st.planTop = Math.max(0, Math.min(st.planTop, Math.max(0, raw.length - rowsShown)))
       raw.slice(st.planTop, st.planTop + rowsShown).forEach((l, i) => out.push(<PlainLine key={`raw${i}`} text={` ${l}`} width={iw} />))
       return out
     }

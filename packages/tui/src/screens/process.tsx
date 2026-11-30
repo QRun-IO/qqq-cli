@@ -98,6 +98,12 @@ export class ProcessScreen implements Screen {
     return this.phase === 'form'
   }
 
+  dispose(): void {
+    this.cancelled = true
+    this.pending?.reject(new Cancelled())
+    this.pending = undefined
+  }
+
   claimsKey(key: Key): boolean {
     return this.phase === 'form' && (this.editor?.claimsKey(key) ?? false)
   }

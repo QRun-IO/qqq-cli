@@ -20,7 +20,6 @@ import type { Key } from '../keys'
 import { LineEditor } from '../line-editor'
 import { followLink } from '../links'
 import { Zone } from '../mouse/zone'
-import { wheelAsKeys } from '../mouse/keys'
 import type { AppStore } from '../store'
 import { borderProps, theme } from '../theme'
 import type { FKeyLabels } from '../types'
@@ -144,11 +143,12 @@ export class AssistantPanel {
     this.exchanges.push(exchange)
     const abort = new AbortController()
     this.abort = abort
-    this.ticker = setInterval(() => this.store.bump(), 1000)
+    const ticker = setInterval(() => this.store.bump(), 1000)
+    this.ticker = ticker
     const done = () => {
       if (this.abort === abort) this.abort = undefined
-      if (this.ticker) clearInterval(this.ticker)
-      this.ticker = undefined
+      clearInterval(ticker)
+      if (this.ticker === ticker) this.ticker = undefined
       this.store.bump()
     }
     this.assistant().ask(question, {
@@ -336,7 +336,8 @@ export class AssistantPanel {
       }
       this.pendingReveal = false
     }
-    this.scrollBack = Math.min(this.scrollBack, Math.max(0, all.length - bodyHeight))
+    const maxScroll = Math.max(0, all.length - bodyHeight)
+    this.scrollBack = Math.min(this.scrollBack, maxScroll)
     const end = all.length - this.scrollBack
     const shown = all.slice(Math.max(0, end - bodyHeight), end)
     const color = (l: ChatLine): string => {
@@ -379,7 +380,14 @@ export class AssistantPanel {
     return (
       <Zone
         onClick={() => { this.store.focus = 'assistant' }}
-        onWheel={(e) => { this.store.focus = 'assistant'; return wheelAsKeys(e, (k) => this.store.handleKey(k)) }}
+        onWheel={(e) => {
+          this.store.focus = 'assistant'
+          const step = 3
+          if (e.direction === 'up') this.scrollBack = Math.min(maxScroll, this.scrollBack + step)
+          else if (e.direction === 'down') this.scrollBack = Math.max(0, this.scrollBack - step)
+          this.store.bump()
+          return true
+        }}
       >
         <box flexDirection="column" overflow="hidden" width={width} height={height} {...borderProps(focused)} title={` ${trunc(title, Math.max(1, width - 4))} `}>
           <text flexShrink={0} wrapMode="none" fg={t.dim}>{pad(ctxLine, inner)}</text>

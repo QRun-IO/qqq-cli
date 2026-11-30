@@ -82,7 +82,21 @@ test('the edit file name keeps letters, digits and ._- only (a primary key can h
   assert.throws(() => editFileName('../'))
 })
 
-test('the editor command gets the file path as an argument, never as shell text', { skip: process.platform === 'win32' }, () => {
+test('the editor command gets the file path as an argument, never as shell text', () => {
+  if (process.platform === 'win32') {
+    const dir = mkdtempSync(join(tmpdir(), 'qqq edit & test '))
+    try {
+      const path = join(dir, 'a b & c.txt')
+      writeFileSync(path, 'before')
+      const editor = `"${process.execPath}" -e "require('node:fs').appendFileSync(process.argv[1], ' after')"`
+      const result = runEditor(editor, path)
+      assert.equal(result.status, 0, result.error?.message ?? '')
+      assert.equal(readFileSync(path, 'utf8'), 'before after')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return
+  }
   const dir = mkdtempSync(join(tmpdir(), 'qqq edit $(touch pwned) '))
   try {
     const path = join(dir, "a b;'$(touch pwned2)'.txt")

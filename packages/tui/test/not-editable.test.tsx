@@ -41,7 +41,7 @@ test('the edit form shows fields that are not editable read-only with their valu
   // the read-only rows carry their values where an input would be, and say why they take none
   expect(f).toMatch(/Id\s+1\s+not editable/)
   expect(f).toMatch(/Status\s+OPEN\s+not editable/)
-  expect(f).toMatch(/Create Date\s+2026-01-0\d \d\d:\d\d(:\d\d)?\s+not editable/)
+  expect(f).toMatch(/Create Date\s+2026-01-0\d \d\d:\d\d(:\d\d)?( [AP]M)?\s+not editable/)
   // a REVEAL value stays behind its mask, as on the record view
   expect(f).toMatch(/Pin\s+•+\s+not editable/)
   expect(f).not.toContain('4711')
