@@ -294,7 +294,8 @@ export async function runBulkProcess(options: BulkRunOptions): Promise<BulkOutco
           }
           if (decision === 'validate') return { doFullValidation: 'true' }
           if (decision === 'skip') return { doFullValidation: 'false' }
-          return validated ? {} : { doFullValidation: 'false' }
+          // Explicitly clear doFullValidation after validation so a prior 'true' cached in known does not re-trigger validation instead of submitting.
+          return { doFullValidation: 'false' }
         }
         if (fields.some((f) => f.type === 'BLOB') && file) {
           // the upload step (again after Back): the file goes with it

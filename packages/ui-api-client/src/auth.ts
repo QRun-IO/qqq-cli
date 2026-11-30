@@ -58,7 +58,7 @@ export interface DevicePrompt {
  * @returns The native client config, or throws when the server has none.
  */
 export async function getNativeSignInConfig(baseUrl: string, fetchImpl: typeof fetch = fetch): Promise<NativeSignInConfig> {
-  const response = await fetchImpl(new URL('/qqq/v1/metaData/authentication', baseUrl))
+  const response = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/qqq/v1/metaData/authentication`)
   if (!response.ok) throw new Error(`GET /qqq/v1/metaData/authentication answered ${response.status}`)
   const body = await response.json() as { type?: string; values?: Record<string, unknown> }
   const values = body.values ?? {}
@@ -66,7 +66,10 @@ export async function getNativeSignInConfig(baseUrl: string, fetchImpl: typeof f
   if (body.type !== 'OAUTH2') throw new Error(`The server uses ${body.type ?? 'unknown'} authentication; this client supports OAUTH2 and AUTH_0.`)
   const clientId = typeof values.nativeClientId === 'string' ? values.nativeClientId : undefined
   if (!clientId) throw new Error('The server publishes no native client (values.nativeClientId); it cannot be used from a CLI yet.')
-  const issuer = typeof values.nativeClientBaseUrl === 'string' ? values.nativeClientBaseUrl : String(values.baseUrl)
+  const issuer = typeof values.nativeClientBaseUrl === 'string' && values.nativeClientBaseUrl
+    ? values.nativeClientBaseUrl
+    : typeof values.baseUrl === 'string' && values.baseUrl ? values.baseUrl : undefined
+  if (!issuer) throw new Error('The OAUTH2 server publishes no issuer URL (values.nativeClientBaseUrl or values.baseUrl).')
   const scopes = new Set(String(values.scopes ?? 'openid profile email').split(/\s+/).filter(Boolean))
   scopes.add('offline_access')
   return { issuer, clientId, scope: [...scopes].join(' ') }
@@ -123,21 +126,29 @@ export async function deviceSignIn(
   options: { fetch?: typeof fetch; signal?: AbortSignal; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<TokenSet> {
   const fetchImpl = options.fetch ?? fetch
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => {
+    if (options.signal?.aborted) { resolve(); return }
+    const done = () => { clearTimeout(timer); options.signal?.removeEventListener('abort', done); resolve() }
+    const timer = setTimeout(done, ms)
+    options.signal?.addEventListener('abort', done, { once: true })
+  }))
   const endpoints = await discoverProvider(config.issuer, fetchImpl)
   if (!endpoints.deviceAuthorizationEndpoint) throw new Error('The provider does not offer the device-authorization grant')
 
   const start = await postForm(fetchImpl, endpoints.deviceAuthorizationEndpoint, { client_id: config.clientId, scope: config.scope, ...(config.audience ? { audience: config.audience } : {}) }, options.signal)
   if (!start.ok) throw new Error(`Device authorization failed: ${start.body.error_description ?? start.body.error ?? start.status}`)
-  const deviceCode = String(start.body.device_code)
+  if (typeof start.body.device_code !== 'string' || !start.body.device_code) throw new Error('Device authorization response has no device_code')
+  if (typeof start.body.verification_uri !== 'string' || !start.body.verification_uri) throw new Error('Device authorization response has no verification_uri')
+  if (typeof start.body.user_code !== 'string' || !start.body.user_code) throw new Error('Device authorization response has no user_code')
+  const deviceCode = start.body.device_code
   let interval = Number(start.body.interval ?? 5)
   const expiresIn = Number(start.body.expires_in ?? 600)
   const deadline = Date.now() + expiresIn * 1000
 
   await onPrompt({
-    verificationUri: String(start.body.verification_uri),
+    verificationUri: start.body.verification_uri,
     verificationUriComplete: start.body.verification_uri_complete ? String(start.body.verification_uri_complete) : undefined,
-    userCode: String(start.body.user_code),
+    userCode: start.body.user_code,
     expiresIn,
   })
 
@@ -368,8 +379,10 @@ export async function createSession(baseUrl: string, request: ManageSessionReque
     // not JSON
   }
   if (!response.ok) throw new Error(`manageSession failed: HTTP ${response.status}${body.message ? ` ${body.message}` : ''}`)
-  const cookies: string[] = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [response.headers.get('set-cookie') ?? '']
-  const fromCookie = cookies.map((c) => /(?:^|;\s*)sessionUUID=([^;]+)/.exec(c)?.[1]).find(Boolean)
+  const cookies: string[] = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : (response.headers.get('set-cookie') ?? '').split(/,(?=\s*[^=;\s]+=)/)
+  const fromCookie = cookies.map((c) => /(?:^|;\s*)sessionUUID=([^;]+)/.exec(c.trim())?.[1]).find(Boolean)
   const sessionUUID = body.uuid ?? fromCookie
   if (!sessionUUID) throw new Error('manageSession returned neither a uuid nor a sessionUUID cookie')
   return { sessionUUID, values: body.values ?? {} }

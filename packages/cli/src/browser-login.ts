@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { resolveWindowsPowerShell } from '@qrun-io/qqq-core'
 import { authorizationUrl, createPkce, createState, discoverProvider, exchangeAuthorizationCode, readAuthorizationCallback, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
 
 export interface BrowserSignInOptions {
@@ -28,11 +29,25 @@ export interface BrowserSignInOptions {
   signal?: AbortSignal
 }
 
-/** Opens a URL with the platform's opener; failures are ignored (the URL is printed anyway). */
+/** Opens an http(s) URL with the platform's opener; failures are ignored (the URL is printed anyway). */
 export function openInBrowser(url: string): void {
-  const [command, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? [process.env.QQQ_POWERSHELL || 'powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from('Start-Process -FilePath $env:QQQ_BROWSER_URL', 'utf16le').toString('base64')]] : ['xdg-open', [url]]
+  let parsed: URL
   try {
-    const child = spawn(command, args as string[], { stdio: 'ignore', detached: true, windowsHide: true, env: { ...process.env, QQQ_BROWSER_URL: url } })
+    parsed = new URL(url)
+  } catch {
+    return
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+  const safeUrl = parsed.toString()
+  const isWin = process.platform === 'win32'
+  const [command, args] = process.platform === 'darwin'
+    ? ['open', [safeUrl]]
+    : isWin
+      ? [resolveWindowsPowerShell(process.env) ?? 'powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from('Start-Process -FilePath $env:QQQ_BROWSER_URL', 'utf16le').toString('base64')]]
+      : ['xdg-open', [safeUrl]]
+  try {
+    const baseEnv = isWin ? Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH')) : process.env
+    const child = spawn(command, args as string[], { stdio: 'ignore', detached: true, windowsHide: true, env: { ...baseEnv, QQQ_BROWSER_URL: safeUrl } })
     child.on('error', () => undefined)
     child.unref()
   } catch {
@@ -91,6 +106,7 @@ export async function browserSignIn(config: NativeSignInConfig, options: Browser
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', onAbort)
+    server.closeAllConnections?.()
     server.close()
   }
 }

@@ -19,6 +19,8 @@ test('Windows DPAPI preserves JSON, shell syntax, Unicode and whitespace without
     await store.set('fixture', secret)
     assert.equal(readFileSync(file, 'utf8').includes('obviously-fake-credential'), false)
     assert.equal(await new DpapiFileStore(file).get('fixture'), secret)
+    await store.set('empty', '')
+    assert.equal(await new DpapiFileStore(file).get('empty'), '')
     assert.equal(await store.delete('fixture'), true)
     assert.equal(await store.get('fixture'), undefined)
   } finally { rmSync(dir, { recursive: true, force: true }) }

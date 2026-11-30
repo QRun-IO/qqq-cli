@@ -59,19 +59,26 @@ export class NotebooksOverlay implements Overlay {
   cursor = 0
   loading = true
   error?: string
+  private generation = 0
 
   constructor(private store: AppStore, private screen: SqlRunnerScreen) {
     this.load()
   }
 
   load(): void {
+    const gen = ++this.generation
     this.loading = true
     this.store.client!.data<{ notebooks?: NotebookSummary[] }>('sqlWorkbenchListNotebooks', { query: { scope: this.scope } }).then((d) => {
+      if (gen !== this.generation) return
       this.list = d.notebooks ?? []
       this.error = undefined
       const at = this.list.findIndex((n) => n.id === this.screen.notebook.id)
       this.cursor = at >= 0 ? at : Math.min(this.cursor, Math.max(0, this.list.length - 1))
-    }).catch((e) => { this.error = errorText(e) }).finally(() => {
+    }).catch((e) => {
+      if (gen !== this.generation) return
+      this.error = errorText(e)
+    }).finally(() => {
+      if (gen !== this.generation) return
       this.loading = false
       this.store.bump()
     })
@@ -93,9 +100,9 @@ export class NotebooksOverlay implements Overlay {
       return this.load()
     }
     if (key.name === 'up') { this.cursor = Math.max(0, this.cursor - 1); return }
-    if (key.name === 'down') { this.cursor = Math.min(this.list.length - 1, this.cursor + 1); return }
+    if (key.name === 'down') { this.cursor = Math.min(Math.max(0, this.list.length - 1), this.cursor + 1); return }
     if (key.name === 'pageup') { this.cursor = Math.max(0, this.cursor - 10); return }
-    if (key.name === 'pagedown') { this.cursor = Math.min(this.list.length - 1, this.cursor + 10); return }
+    if (key.name === 'pagedown') { this.cursor = Math.min(Math.max(0, this.list.length - 1), this.cursor + 10); return }
     if (key.name === 'return') {
       if (!item) return
       this.close()
@@ -285,9 +292,9 @@ export class HistoryOverlay implements Overlay {
       return this.store.closeOverlay(this)
     }
     if (key.name === 'up') { this.cursor = Math.max(0, this.cursor - 1); return }
-    if (key.name === 'down') { this.cursor = Math.min(list.length - 1, this.cursor + 1); return }
+    if (key.name === 'down') { this.cursor = Math.min(Math.max(0, list.length - 1), this.cursor + 1); return }
     if (key.name === 'pageup') { this.cursor = Math.max(0, this.cursor - 10); return }
-    if (key.name === 'pagedown') { this.cursor = Math.min(list.length - 1, this.cursor + 10); return }
+    if (key.name === 'pagedown') { this.cursor = Math.min(Math.max(0, list.length - 1), this.cursor + 10); return }
     const e = list[this.cursor]
     if (key.name === 'return' || (key.ctrl && key.name === 'r')) {
       if (!e) return

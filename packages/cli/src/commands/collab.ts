@@ -9,7 +9,7 @@
  * calls; every command requires the extension first (exit 5 with the installed list).
  */
 
-import type { Command } from 'commander'
+import { Option, type Command } from 'commander'
 import { COLLABORATION, connectionsSuffix, type TagEntry, type CollaborationTarget, type CommentEntry, type FavoriteEntry, type PresenceState } from '@qrun-io/qqq-core'
 import type { Context } from '../context.js'
 import { UsageError } from '../context.js'
@@ -141,7 +141,7 @@ export function registerCollab(noun: Command, ctx: () => Context): void {
     .option('--field <name>', 'anchor the comment on a field')
     .action(async (table: string, pk: string, body: string[], options: { replyTo?: string; field?: string }) => {
       const c = ctx()
-      const comment = await (await collab(c)).addComment(table, pk, body.join(' '), { parentCommentId: options.replyTo ? Number(options.replyTo) : undefined, fieldName: options.field })
+      const comment = await (await collab(c)).addComment(table, pk, body.join(' '), { parentCommentId: options.replyTo !== undefined ? positiveInt(options.replyTo, '--reply-to') : undefined, fieldName: options.field })
       c.print({ data: comment, rows: commentRows([comment], c.dateTimeDisplay), columns: ['id', 'author', 'at', 'state', 'body'] })
     })
 
@@ -183,12 +183,13 @@ export function registerCollab(noun: Command, ctx: () => Context): void {
     })
   }
   tags.command('list <table> [pk]')
-    .description('The tag vocabulary of a table (search with -q), or the tags on one record.')
-    .option('-q, --query <text>', 'search the vocabulary')
+    .description('The tag vocabulary of a table (search with -s/-q), or the tags on one record.')
+    .option('-s, --search <text>', 'search the vocabulary')
+    .addOption(new Option('-q <text>', 'alias of --search').hideHelp())
     .option(...COLUMNS_OPTION)
-    .action(async (table: string, pk: string | undefined, options: { query?: string; columns?: string }) => {
+    .action(async (table: string, pk: string | undefined, options: { search?: string; q?: string; columns?: string }) => {
       const c = ctx()
-      const items = pk !== undefined ? await (await collab(c)).recordTags(table, pk) : await (await collab(c)).tags(table, options.query)
+      const items = pk !== undefined ? await (await collab(c)).recordTags(table, pk) : await (await collab(c)).tags(table, options.search ?? options.q)
       c.print({ data: items, ...chooseColumns(options.columns, c.fields, ['id', 'label', 'color', 'scope', 'approved', 'used'], tagRows(items), items) })
     })
   tags.command('add <table> <pk> <tags...>')

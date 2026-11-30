@@ -97,7 +97,7 @@ export function widgetCsv(data: J | undefined): string | undefined {
     const rows = data!.csvData as unknown[][]
     return rows.map((r) => r.map((c) => {
       const s = c === null || c === undefined ? '' : String(c)
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
     }).join(',')).join('\n') + '\n'
   }
   const rows = widgetRows(widgetToBlocks(data))

@@ -29,7 +29,7 @@ const values = (record: unknown): J => (((record as J | undefined)?.values ?? {}
 function copy(store: AppStore, text: string, what: string): void {
   const how = store.copyText(text)
   if (how) store.flash(`copied ${what} (${text.length} characters, ${how})`)
-  else store.flash('no clipboard here (no pbcopy, wl-copy, xclip or xsel, and the terminal has no OSC 52); v shows the value to select', 'error')
+  else store.flash('no clipboard here (no Set-Clipboard, clip, pbcopy, wl-copy, xclip or xsel, and the terminal has no OSC 52); v shows the value to select', 'error')
 }
 
 /**
@@ -280,7 +280,14 @@ function apiDocument(view: DeveloperView, store: AppStore, tableName: string, ap
     const text = JSON.stringify(doc, null, 2)
     store.open(new ChoiceOverlay(store, `${api} ${version} OpenAPI document`, [{ label: 'View it here', value: 'view' }, { label: 'Save it to a file', value: 'save' }], (what) => {
       if (what === 'view') view.view({ title: `${api} ${version} · ${tableName}`, value: doc })
-      else saveFile(store, 'Save the OpenAPI document', exportFileName(`${tableName}-${api}-${version}`, 'json'), (path) => { writeFileSync(path, text); store.message(`Wrote ${path}.`) })
+      else saveFile(store, 'Save the OpenAPI document', exportFileName(`${tableName}-${api}-${version}`, 'json'), (path) => {
+        try {
+          writeFileSync(path, text)
+          store.message(`Wrote ${path}.`)
+        } catch (e) {
+          store.error(e)
+        }
+      })
     }))
   })
 }

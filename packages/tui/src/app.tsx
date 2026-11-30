@@ -143,13 +143,14 @@ export function App({ store }: { store: AppStore }) {
   const contentWidth = w - sidebarWidth - assistantWidth
   const screen = store.screen
   const top = store.overlays[store.overlays.length - 1]
-  const overlays = store.overlays.map((o, i) => <MouseLayer key={o.id} layer={i + 1}><ErrorBoundary resetKey={o.id} width={Math.min(60, w)} label="Dialog">{o.render(w, h)}</ErrorBoundary></MouseLayer>)
+  const retry = store.errorRetry
+  const overlays = store.overlays.map((o, i) => <MouseLayer key={o.id} layer={i + 1}><ErrorBoundary resetKey={`${o.id}:${retry}`} width={Math.min(60, w)} label="Dialog">{o.render(w, h)}</ErrorBoundary></MouseLayer>)
   if (screen?.kind === 'splash') {
     // the start-up splash has the whole terminal: no title bar, status line or key bar yet
     return (
       <MouseRoot dispatcher={mouse} press={store.pressKey}>
       <box flexDirection="column" overflow="hidden" width={w} height={h}>
-        <ErrorBoundary resetKey={screen.id} width={w} label="Splash">{screen.render(w, h, !top)}</ErrorBoundary>
+        <ErrorBoundary resetKey={`${screen.id}:${retry}`} width={w} label="Splash">{screen.render(w, h, !top)}</ErrorBoundary>
         {overlays}
         <MouseCapture width={w} height={h} />
       </box>
@@ -162,14 +163,14 @@ export function App({ store }: { store: AppStore }) {
       <TitleBar store={store} width={w} />
       <box flexDirection="row" overflow="hidden" width={w} height={bodyHeight}>
         {sidebarWidth > 0 && store.sidebar && (
-          <PaneZone store={store} pane="sidebar" width={sidebarWidth} height={bodyHeight}><ErrorBoundary resetKey="sidebar" width={sidebarWidth} label="Apps">{store.sidebar.render(sidebarWidth, bodyHeight, store.focus === 'sidebar' && !top)}</ErrorBoundary></PaneZone>
+          <PaneZone store={store} pane="sidebar" width={sidebarWidth} height={bodyHeight}><ErrorBoundary resetKey={`sidebar:${retry}`} width={sidebarWidth} label="Apps">{store.sidebar.render(sidebarWidth, bodyHeight, store.focus === 'sidebar' && !top)}</ErrorBoundary></PaneZone>
         )}
         {full && store.assistant
-          ? <ErrorBoundary resetKey={store.assistant.id} width={w} label="Assistant">{store.assistant.render(w, bodyHeight, store.focus === 'assistant' && !top)}</ErrorBoundary>
+          ? <ErrorBoundary resetKey={`${store.assistant.id}:${retry}`} width={w} label="Assistant">{store.assistant.render(w, bodyHeight, store.focus === 'assistant' && !top)}</ErrorBoundary>
           : screen
-            ? <PaneZone key={screen.id} store={store} pane="content" width={contentWidth} height={bodyHeight}><ErrorBoundary resetKey={screen.id} width={contentWidth} label="Screen">{screen.render(contentWidth, bodyHeight, store.focus === 'content' && !top)}</ErrorBoundary></PaneZone>
+            ? <PaneZone key={screen.id} store={store} pane="content" width={contentWidth} height={bodyHeight}><ErrorBoundary resetKey={`${screen.id}:${retry}`} width={contentWidth} label="Screen">{screen.render(contentWidth, bodyHeight, store.focus === 'content' && !top)}</ErrorBoundary></PaneZone>
             : <box width={contentWidth} height={bodyHeight}><text flexShrink={0} wrapMode="none" fg={t.dim}>{' starting…'}</text></box>}
-        {assistantWidth > 0 && store.assistant && <ErrorBoundary resetKey={store.assistant.id} width={assistantWidth} label="Assistant">{store.assistant.render(assistantWidth, bodyHeight, store.focus === 'assistant' && !top)}</ErrorBoundary>}
+        {assistantWidth > 0 && store.assistant && <ErrorBoundary resetKey={`${store.assistant.id}:${retry}`} width={assistantWidth} label="Assistant">{store.assistant.render(assistantWidth, bodyHeight, store.focus === 'assistant' && !top)}</ErrorBoundary>}
       </box>
       <StatusLine store={store} width={w} />
       {rows === 1 && store.shiftRowShown() ? <ShiftRow store={store} width={w} slots={store.fkeys().length} /> : <FKeyBar store={store} width={w} />}

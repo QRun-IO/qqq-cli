@@ -202,6 +202,11 @@ jobs:
           npm run build
           npm test
           npm run lint
+          Push-Location packages\tui
+          bun install --frozen-lockfile
+          bun test
+          npx tsc -p tsconfig.json
+          Pop-Location
           node scripts/build-binaries.mjs --no-build --host
           pwsh -NoProfile -File scripts/verify-binary.ps1 -Binary dist\qqq-windows-x64.exe
 
@@ -217,7 +222,7 @@ jobs:
             "$env:GITHUB_SERVER_URL/api/v1/repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID/assets?name=qqq-windows-x64.exe"
           Write-Output "Attached qqq-windows-x64.exe"
           $hash = (Get-FileHash dist\qqq-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Add-Content $env:GITHUB_OUTPUT "sums=$hash  qqq-windows-x64.exe;"
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sums=$hash  qqq-windows-x64.exe;`n", [Text.UTF8Encoding]::new($false))
 
       - name: Remove the tools
         if: always()

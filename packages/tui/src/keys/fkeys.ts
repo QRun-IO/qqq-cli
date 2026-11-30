@@ -176,12 +176,13 @@ const NEEDS_REWRITE = new Set<FKeyFamily>(['csi-f3-cpr', 'legacy-number', 'rxvt-
  */
 export function rewriteFKeyInput(chunk: string, profile: LegacyProfile, options: { cpr: boolean }): string {
   if (!chunk.includes('\x1b') || chunk.includes('\x1b[200~')) return chunk
-  return chunk.replace(/\x1b{1,2}\[(?:1;\d+R|\d+[~$^@])/g, (seq) => {
+  return chunk.replace(/\x1b{1,2}\[(?:1;\d+(?::\d+)?R|\d+[~$^@])/g, (seq) => {
     if (seq.endsWith('R') && !options.cpr) return seq
     const found = decodeFKey(seq, profile)
     if (!found || !NEEDS_REWRITE.has(found.family)) return seq
     // Shift+F3 and friends only with a modifier: CSI 1;1R is always a cursor report
     if (found.family === 'csi-f3-cpr' && !found.chord.shift && !found.chord.ctrl && !found.chord.alt) return seq
+    if (found.chord.release) return ''
     return canonicalSequence(found.chord)
   })
 }

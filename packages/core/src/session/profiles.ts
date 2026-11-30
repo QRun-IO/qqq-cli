@@ -10,9 +10,42 @@
  *   ~/.config/qqq/config.json   (QQQ_CONFIG_DIR overrides; XDG_CONFIG_HOME honoured)
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+
+/**
+ * Writes a file atomically via a sibling temporary file + rename, retrying briefly on Windows
+ * `EPERM`/`EBUSY` (antivirus or concurrent reader handle) so a crash or concurrent write never
+ * leaves a truncated JSON file behind.
+ */
+export function writeFileAtomic(file: string, content: string | Uint8Array, options: { mode?: number } = {}): void {
+  const dir = dirname(file)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, content, options.mode !== undefined ? { mode: options.mode } : undefined)
+    let lastError: unknown
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        renameSync(tmp, file)
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        lastError = error
+        if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error
+        // brief synchronous backoff (~10..50ms) for transient Windows file locks
+        const end = Date.now() + 10 * (attempt + 1)
+        while (Date.now() < end) { /* wait */ }
+      }
+    }
+    throw lastError
+  } catch (error) {
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    throw error
+  }
+}
 
 export interface Profile {
   server: string
@@ -107,9 +140,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 export function writeConfig(config: Config, env: NodeJS.ProcessEnv = process.env): void {
-  const dir = configDir(env)
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(join(dir, 'config.json'), JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
+  writeFileAtomic(join(configDir(env), 'config.json'), JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
 }
 
 /** A profile name derived from a server origin, for sign-ins made with --server alone. */
@@ -139,7 +170,7 @@ export interface ResolvedProfile {
 export function resolveProfile(options: { profile?: string; server?: string }, env: NodeJS.ProcessEnv = process.env, config: Config = readConfig(env)): ResolvedProfile {
   const named = options.profile ?? env.QQQ_PROFILE
   if (named) {
-    const p = config.profiles[named]
+    const p = Object.hasOwn(config.profiles, named) ? config.profiles[named] : undefined
     if (p) {
       const server = options.server ? new URL(options.server).origin : p.server
       return { name: named, server, source: options.profile ? 'option' : 'env', ...(server !== p.server ? { movedFrom: p.server } : {}) }
@@ -154,7 +185,7 @@ export function resolveProfile(options: { profile?: string; server?: string }, e
     const existing = Object.entries(config.profiles).find(([, p]) => p.server === origin)
     return { name: existing ? existing[0] : profileNameForServer(origin), server: origin, source: 'server' }
   }
-  if (config.defaultProfile && config.profiles[config.defaultProfile]) {
+  if (config.defaultProfile && Object.hasOwn(config.profiles, config.defaultProfile) && config.profiles[config.defaultProfile]) {
     return { name: config.defaultProfile, server: config.profiles[config.defaultProfile]!.server, source: 'default' }
   }
   throw new Error('No server: pass --server https://..., set QQQ_SERVER, or sign in with `qqq login --server URL` (which makes that the default profile).')
@@ -194,7 +225,7 @@ export function shortNameProblem(short: string): string | undefined {
 /** Makes a profile the default (it must exist). */
 export function setDefaultProfile(name: string, env: NodeJS.ProcessEnv = process.env): Config {
   const config = readConfig(env)
-  if (!config.profiles[name]) throw new Error(`No profile "${name}".`)
+  if (!Object.hasOwn(config.profiles, name)) throw new Error(`No profile "${name}".`)
   config.defaultProfile = name
   writeConfig(config, env)
   return config
@@ -206,7 +237,7 @@ export function setDefaultProfile(name: string, env: NodeJS.ProcessEnv = process
  */
 export function editProfile(name: string, changes: Partial<Profile>, options: { rename?: string; clear?: Array<keyof Profile> } = {}, env: NodeJS.ProcessEnv = process.env): Config {
   const config = readConfig(env)
-  const current = config.profiles[name]
+  const current = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined
   if (!current) throw new Error(`No profile "${name}".`)
   const next: Profile = { ...current }
   for (const [k, v] of Object.entries(changes)) if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v
@@ -214,7 +245,7 @@ export function editProfile(name: string, changes: Partial<Profile>, options: { 
   const target = options.rename ?? name
   if (target !== name) {
     if (!PROFILE_NAME.test(target)) throw new Error('Profile names are letters, digits, dots, dashes and underscores.')
-    if (config.profiles[target]) throw new Error(`A profile "${target}" exists already.`)
+    if (Object.hasOwn(config.profiles, target)) throw new Error(`A profile "${target}" exists already.`)
     // keep the order of the file: the renamed entry takes the old one's place
     config.profiles = Object.fromEntries(Object.entries(config.profiles).map(([k, p]) => (k === name ? [target, next] : [k, p])))
     if (config.defaultProfile === name) config.defaultProfile = target
@@ -228,7 +259,7 @@ export function editProfile(name: string, changes: Partial<Profile>, options: { 
 /** Records a connection: last used now, and who signed in (no default change, nothing else touched). */
 export function touchProfile(name: string, info: { user?: string } = {}, env: NodeJS.ProcessEnv = process.env): void {
   const config = readConfig(env)
-  const p = config.profiles[name]
+  const p = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined
   if (!p) return
   p.lastUsedAt = new Date().toISOString()
   if (info.user) p.user = info.user
@@ -238,7 +269,8 @@ export function touchProfile(name: string, info: { user?: string } = {}, env: No
 /** Adds or updates a profile; the first profile becomes the default. */
 export function upsertProfile(name: string, profile: Profile, options: { makeDefault?: boolean } = {}, env: NodeJS.ProcessEnv = process.env): Config {
   const config = readConfig(env)
-  config.profiles[name] = { ...config.profiles[name], ...profile, createdAt: config.profiles[name]?.createdAt ?? new Date().toISOString() }
+  const existing = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined
+  config.profiles[name] = { ...existing, ...profile, createdAt: existing?.createdAt ?? new Date().toISOString() }
   if (options.makeDefault || !config.defaultProfile) config.defaultProfile = name
   writeConfig(config, env)
   return config
@@ -246,7 +278,7 @@ export function upsertProfile(name: string, profile: Profile, options: { makeDef
 
 export function removeProfile(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const config = readConfig(env)
-  const had = name in config.profiles
+  const had = Object.hasOwn(config.profiles, name)
   delete config.profiles[name]
   if (config.defaultProfile === name) config.defaultProfile = Object.keys(config.profiles)[0]
   writeConfig(config, env)

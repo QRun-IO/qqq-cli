@@ -10,7 +10,7 @@
  * over the whole terminal that receives every event and hands it to the dispatcher.
  */
 
-import { Children, cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useMemo, useRef, type ReactElement, type ReactNode, type Ref } from 'react'
+import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useLayoutEffect, useMemo, useRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import type { Key } from '../keys'
 import type { MouseDispatcher, RawMouse } from './dispatch'
 import { wheelAsKeys } from './keys'
@@ -70,14 +70,16 @@ export function Zone(props: ZoneProps) {
   const global = Boolean(props.global)
   useLayoutEffect(() => dispatcher?.registry.add({ layer, depth, global, rect: () => rectOf(node.current), handlers: () => handlers.current }), [dispatcher, layer, depth, global])
   const inner = useMemo(() => ({ ...ctx, depth: depth + 1 }), [ctx, depth])
-  const child = Children.only(props.children)
-  if (!isValidElement(child)) return <>{props.children}</>
-  const theirs = (child.props as { ref?: Ref<unknown> }).ref
-  const ref = (value: Measurable | null) => {
+  const theirsRef = useRef<Ref<unknown> | undefined>(undefined)
+  const ref = useCallback((value: Measurable | null) => {
     node.current = value
+    const theirs = theirsRef.current
     if (typeof theirs === 'function') theirs(value)
     else if (theirs && typeof theirs === 'object') (theirs as { current: unknown }).current = value
-  }
+  }, [])
+  const child = Children.only(props.children)
+  if (!isValidElement(child)) return <>{props.children}</>
+  theirsRef.current = (child.props as { ref?: Ref<unknown> }).ref
   return <MouseContext.Provider value={inner}>{cloneElement(child as ReactElement<{ ref?: unknown }>, { ref })}</MouseContext.Provider>
 }
 

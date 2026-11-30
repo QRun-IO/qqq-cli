@@ -109,6 +109,13 @@ export function applyBehaviors(field: FieldMeta, value: string): string {
   return out
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const max = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
+  return day <= max
+}
+
 /**
  * Validates one value against the field's type and server rules, the way the server will on
  * insert and update, so a client can refuse before a round trip. Returns the problem, or undefined.
@@ -129,12 +136,16 @@ export function validateValue(field: FieldMeta, raw: unknown): string | undefine
     case 'BOOLEAN':
       if (typeof raw !== 'boolean' && !/^(true|false|yes|no|1|0)$/i.test(text)) return 'must be true or false'
       break
-    case 'DATE':
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(Date.parse(text))) return 'must be a date, YYYY-MM-DD'
+    case 'DATE': {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+      if (!m || !isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) return 'must be a date, YYYY-MM-DD'
       break
-    case 'DATE_TIME':
-      if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i.test(text) || Number.isNaN(Date.parse(text.replace(' ', 'T')))) return 'must be a date and time, YYYY-MM-DDTHH:MM (local time) or an ISO instant'
+    }
+    case 'DATE_TIME': {
+      const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(text)
+      if (!m || !isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3])) || Number(m[4]) > 23 || Number(m[5]) > 59 || Number(m[6] ?? 0) > 59 || Number.isNaN(Date.parse(text.replace(' ', 'T')))) return 'must be a date and time, YYYY-MM-DDTHH:MM (local time) or an ISO instant'
       break
+    }
     case 'TIME':
       if (!/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(text)) return 'must be a time, HH:MM'
       break
@@ -166,12 +177,12 @@ export function validateValue(field: FieldMeta, raw: unknown): string | undefine
 }
 
 /** Validates every field present in `fields`; returns problems by field name. */
-export function validateValues(fields: Iterable<FieldMeta>, values: FieldValues, only?: Iterable<string>): Record<string, string> {
+export function validateValues(fields: Iterable<FieldMeta>, values: FieldValues, only?: Iterable<string>, options: { includeNonEditable?: boolean } = {}): Record<string, string> {
   const names = only ? new Set(only) : undefined
   const problems: Record<string, string> = {}
   for (const field of fields) {
     if (names && !names.has(field.name)) continue
-    if (field.isEditable === false || field.isHidden) continue
+    if ((!options.includeNonEditable && field.isEditable === false) || field.isHidden) continue
     const problem = validateValue(field, values[field.name])
     if (problem) problems[field.name] = problem
   }

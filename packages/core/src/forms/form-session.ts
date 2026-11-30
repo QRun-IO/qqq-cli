@@ -263,8 +263,12 @@ export class FormSession {
 
   /** Validates the editable fields (or `only` those); records and returns problems. */
   validate(only?: Iterable<string>): Record<string, string> {
-    this.errors = validateValues(this.editable, this.values, only)
-    for (const f of this.editable) if (isContingentlyDisabled(f, this.values) && !isMissingValue(this.values[f.name])) this.errors[f.name] = this.state(f.name).disabledBecause!
+    const names = only ? new Set(only) : undefined
+    this.errors = validateValues(this.editable, this.values, names, { includeNonEditable: this.write === 'create' })
+    for (const f of this.editable) {
+      if (names && !names.has(f.name)) continue
+      if (isContingentlyDisabled(f, this.values) && !isMissingValue(this.values[f.name])) this.errors[f.name] = this.state(f.name).disabledBecause!
+    }
     return this.errors
   }
 
@@ -296,6 +300,10 @@ export class FormSession {
     const applied = applyAdjustment(this.fields, this.values, output)
     this.fields = applied.fields
     this.values = applied.values
+    for (const name of output?.fieldsToClear ?? []) delete this.displayValues[name]
+    for (const name of Object.keys(output?.updatedFieldValues ?? {})) {
+      if (!(output?.updatedFieldDisplayValues && name in output.updatedFieldDisplayValues)) delete this.displayValues[name]
+    }
     Object.assign(this.displayValues, applied.displayValues)
     for (const name of Object.keys(applied.fields)) if (!this.order.includes(name)) this.order.push(name)
     this.disabledForm = applied.disabled

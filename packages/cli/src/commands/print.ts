@@ -22,7 +22,7 @@
  */
 
 import type { Command } from 'commander'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { profileNameForServer, formatDateValue, localeFromEnv, readDateSettings, resolveDateSettings, saveDownload, type PrintChrome, type RenderedPdf, type RenderRequest, FAILED_JOB_STATES, MAX_LIST_ROWS, printFilter, isFinalJobState, jobStateSummary, printProcessName, PRINT_PROCESS_PREFIX, readRememberedPrinter, resolvePrinter, whyNotPrintable, writeRememberedPrinter, type Printer, type PrintJob, type Printing } from '@qrun-io/qqq-core'
 import { EXIT, UsageError, type Context } from '../context.js'
@@ -151,6 +151,12 @@ async function follow(c: Context, printing: Printing, ids: string[], timeoutSeco
   return jobs
 }
 
+function copiesOption(text: string): number {
+  const n = positiveInt(text, '--copies')
+  if (n > 100) throw new UsageError(`--copies must be between 1 and 100: ${text}`)
+  return n
+}
+
 export function registerPrint(program: Command, ctx: () => Context): void {
   const print = program.command('print').description('Print records and follow print jobs (printing extension).')
 
@@ -167,7 +173,7 @@ export function registerPrint(program: Command, ctx: () => Context): void {
       const tables = await printableTables(c)
       if (!tables.includes(table)) throw new UsageError(`Print is not enabled for table "${table}" on this server${tables.length ? ` (tables with Print: ${tables.join(', ')})` : ''}.`)
       if (options.toFile !== undefined) return saveAsPdf(c, printing, ids.map((id) => ({ kind: 'record' as const, table, id })), options.toFile)
-      const copies = positiveInt(options.copies, '--copies')
+      const copies = copiesOption(options.copies)
       const printer = await choosePrinter(c, printing, options.printer)
       if (options.printer) writeRememberedPrinter(c.target.name, { id: printer.id, name: printer.name })
       c.note(`Printing ${ids.length} ${table} record${ids.length === 1 ? '' : 's'} on "${printer.name}"${copies > 1 ? `, ${copies} copies each` : ''} (${printProcessName(table)})`)
@@ -217,7 +223,7 @@ export function registerPrint(program: Command, ctx: () => Context): void {
       if (options.printer) writeRememberedPrinter(c.target.name, { id: printer.id, name: printer.name })
       const described = [printFilter(filter as never), options.search ? `quick "${options.search}"` : ''].filter(Boolean).join(' · ')
       c.note(`Printing ${scope.kind === 'all' ? 'all rows of' : `page ${options.page} of`} ${meta.label ?? table}${described ? ` where ${described}` : ''} on "${printer.name}"`)
-      const outcome = await printing.printTableList({ table, columns, filter: filter as unknown as Record<string, unknown>, scope, title: options.title ?? String(meta.label ?? table), filterDescription: described || undefined, printer: printer.id, copies: positiveInt(options.copies, '--copies'), orientation: orientation as 'AUTO', pageSize: paper as 'LETTER', primaryKeyField: String(meta.primaryKeyField ?? 'id'), chrome: await chromeFor(c, String(meta.label ?? table)) })
+      const outcome = await printing.printTableList({ table, columns, filter: filter as unknown as Record<string, unknown>, scope, title: options.title ?? String(meta.label ?? table), filterDescription: described || undefined, printer: printer.id, copies: copiesOption(options.copies), orientation: orientation as 'AUTO', pageSize: paper as 'LETTER', primaryKeyField: String(meta.primaryKeyField ?? 'id'), chrome: await chromeFor(c, String(meta.label ?? table)) })
       if (outcome.message) c.note(outcome.message)
       if (!outcome.jobIds.length) throw new Error('The server queued no print job.')
       const jobs = options.wait ? await follow(c, printing, outcome.jobIds, positiveInt(options.timeout, '--timeout')) : await printing.jobs({ ids: outcome.jobIds })
@@ -237,12 +243,14 @@ export function registerPrint(program: Command, ctx: () => Context): void {
     .action(async (file: string | undefined, options: { title: string; subtitle?: string; landscape?: boolean; printer?: string; copies: string; wait: boolean; timeout: string; toFile?: string | true }) => {
       const c = ctx()
       const printing = await printingOf(c)
-      const text = readFileSync(file === undefined || file === '-' ? 0 : file, 'utf8')
+      if (file === undefined && process.stdin.isTTY) throw new UsageError('Give a file path or pipe text on stdin (e.g. command | qqq print text --title Log).')
+      const { readFileArg } = await import('./shared.js')
+      const text = new TextDecoder().decode(readFileArg(file === undefined || file === '-' ? 0 : file, 'file'))
       if (!text.trim()) throw new UsageError('Nothing to print: the text is empty.')
       if (options.toFile !== undefined) return saveAsPdf(c, printing, [{ kind: 'text', title: options.title, subtitle: options.subtitle, text, orientation: options.landscape ? 'LANDSCAPE' : 'PORTRAIT' }], options.toFile, options.title)
       const printer = await choosePrinter(c, printing, options.printer)
       if (options.printer) writeRememberedPrinter(c.target.name, { id: printer.id, name: printer.name })
-      const outcome = await printing.printText({ title: options.title, subtitle: options.subtitle, text, printer: printer.id, copies: positiveInt(options.copies, '--copies'), orientation: options.landscape ? 'LANDSCAPE' : 'PORTRAIT', chrome: await chromeFor(c, options.title) })
+      const outcome = await printing.printText({ title: options.title, subtitle: options.subtitle, text, printer: printer.id, copies: copiesOption(options.copies), orientation: options.landscape ? 'LANDSCAPE' : 'PORTRAIT', chrome: await chromeFor(c, options.title) })
       const jobs = options.wait ? await follow(c, printing, outcome.jobIds, positiveInt(options.timeout, '--timeout')) : await printing.jobs({ ids: outcome.jobIds })
       c.print({ data: { printer: { id: printer.id, name: printer.name }, jobs }, rows: jobRows(jobs, c), columns: JOB_COLUMNS, footer: countFooter(jobs.length, 'job', [jobStateSummary(jobs)]) })
     })
@@ -277,7 +285,10 @@ export function registerPrint(program: Command, ctx: () => Context): void {
     .action(async (jobIds: string[]) => {
       const c = ctx()
       const printing = await printingOf(c)
-      if (!(await c.confirm(`Cancel ${jobIds.length} print job${jobIds.length === 1 ? '' : 's'}?`))) return
+      if (!(await c.confirm(`Cancel ${jobIds.length} print job${jobIds.length === 1 ? '' : 's'}?`))) {
+        c.note('Not cancelled.')
+        return
+      }
       await printing.cancel(jobIds)
       const jobs = await printing.jobs({ ids: jobIds })
       c.print({ data: jobs, rows: jobRows(jobs, c), columns: JOB_COLUMNS, footer: countFooter(jobs.length, 'job', [jobStateSummary(jobs)]) })

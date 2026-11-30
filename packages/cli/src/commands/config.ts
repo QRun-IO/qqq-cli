@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { AUTH_MODES, PROFILE_NAME, configDir, descriptionOf, editProfile, probeServer, readConfig, readFilePreferences, readTheme, removeProfile, setDefaultProfile, shortNameOf, shortNameProblem, upsertProfile, writeFilePreferences, writeTheme, type AuthMode, type Profile } from '@qrun-io/qqq-core'
 import { UsageError, type Context } from '../context.js'
-import { getLogin, removeLogin, secretStoreKind } from '../session.js'
+import { getLogin, removeLogin, saveLogin, secretStoreKind } from '../session.js'
 
 export function registerConfig(program: Command, ctx: () => Context): void {
   const config = program.command('config').description('Profiles and local settings.')
@@ -16,9 +16,14 @@ export function registerConfig(program: Command, ctx: () => Context): void {
   config.command('show').description('Where settings live and which profile is in use.').action(async () => {
     const c = ctx()
     const cfg = readConfig()
-    const t = c.target
-    const login = await getLogin(t)
-    c.print({ data: { configDir: configDir(), secretStore: secretStoreKind(), profile: t.name, chosenBy: t.source, server: t.server, signedIn: login ? (login.kind === 'session' ? `${login.authType.toLowerCase()} session` : 'oauth2') : 'no', defaultProfile: cfg.defaultProfile ?? '', profiles: Object.keys(cfg.profiles).length } })
+    let t: ReturnType<Context['target']['valueOf']> extends never ? never : Context['target'] | undefined
+    try {
+      t = c.target
+    } catch {
+      t = undefined
+    }
+    const login = t ? await getLogin(t) : undefined
+    c.print({ data: { configDir: configDir(), secretStore: secretStoreKind(), profile: t?.name ?? '(none)', chosenBy: t?.source ?? '', server: t?.server ?? '(none)', signedIn: login ? (login.kind === 'session' ? `${login.authType.toLowerCase()} session` : 'oauth2') : 'no', defaultProfile: cfg.defaultProfile ?? '', profiles: Object.keys(cfg.profiles).length } })
   })
 
   /**
@@ -70,7 +75,7 @@ export function registerConfig(program: Command, ctx: () => Context): void {
     .description('Change a local setting (the ui section of config.json, shared with the TUI); an empty value removes it.')
     .action((name: string, raw: string) => {
       const c = ctx()
-      const value = setting(name).set(raw === '' ? undefined : raw, name === 'theme' ? (program.opts() as { profile?: string }).profile : undefined)
+      const value = setting(name).set(raw === '' ? undefined : raw, name === 'theme' ? selectedProfile() : undefined)
       c.note(value === undefined ? `Removed ${name}.` : `${name}: ${String(value)}`)
     })
 
@@ -174,6 +179,13 @@ export function registerProfileCommands(profile: Command, ctx: () => Context): v
       }
       const now = options.rename ?? name
       const p = readConfig().profiles[now]!
+      // keep the sign-in when only renamed on the same server; drop the old keyring entry when the name or server changed
+      if (now !== name || p.server !== current.server) {
+        const oldTarget = { name, server: current.server, source: 'option' as const }
+        const existingLogin = p.server === current.server ? await getLogin(oldTarget).catch(() => undefined) : undefined
+        if (existingLogin) await saveLogin({ name: now, server: p.server, source: 'option' }, existingLogin)
+        await removeLogin(oldTarget).catch(() => false)
+      }
       c.note(`Profile "${now}" (${shortNameOf(now, p)}) -> ${p.server}${descriptionOf(p) ? ` · ${descriptionOf(p)}` : ''}.`)
     })
 

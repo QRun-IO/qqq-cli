@@ -34,11 +34,16 @@ compdef _qqq qqq
 complete -c qqq -f -a '(qqq __complete -- (commandline -opc)[2..-1] (commandline -ct))'
 `,
   pwsh: `# qqq PowerShell completion: qqq completion pwsh | Out-String | Invoke-Expression
-Register-ArgumentCompleter -Native -CommandName qqq -ScriptBlock {
+Register-ArgumentCompleter -Native -CommandName 'qqq', 'qqq.exe' -ScriptBlock {
   param($wordToComplete, $commandAst, $cursorPosition)
-  $words = $commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.ToString() }
-  if ($wordToComplete -eq '') { $words += '' }
-  qqq __complete -- @words 2>$null | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
+  $words = @($commandAst.CommandElements | Select-Object -Skip 1 | Where-Object { $_.Extent.StartOffset -lt $cursorPosition } | ForEach-Object {
+    if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $_.Value } else { $_.ToString() }
+  })
+  if ($wordToComplete -eq '') { $words += '__QQQ_EMPTY__' }
+  & qqq __complete -- @words 2>$null | ForEach-Object {
+    $text = if ($_ -match '[\\s''"\`$&|;<>()]') { "'" + ($_ -replace "'", "''") + "'" } else { $_ }
+    [System.Management.Automation.CompletionResult]::new($text, $_, 'ParameterValue', $_)
+  }
 }
 `,
 }
@@ -105,7 +110,7 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
     .allowExcessArguments()
     .argument('[words...]')
     .action(async (wordsIn: string[]) => {
-      const words = wordsIn.filter((w) => w !== '--')
+      const words = wordsIn.filter((w) => w !== '--').map((w) => (w === '__QQQ_EMPTY__' ? '' : w))
       const current = words.length ? words[words.length - 1]! : ''
       const before = words.slice(0, -1)
       const { command, rest } = locate(program, before)
@@ -119,12 +124,14 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
           return undefined
         }
       }
-      const tableInWords = () => rest.find((w) => !w.startsWith('-')) ?? before.find((w, i) => i > 0 && !w.startsWith('-') && (before[i - 1] === 'query' || before[i - 1] === 'get' || before[i - 1] === 'create' || before[i - 1] === 'update' || before[i - 1] === 'count' || before[i - 1] === 'describe' || before[i - 1] === 'delete' || before[i - 1] === 'export' || before[i - 1] === 'children' || before[i - 1] === 'download'))
+      const TABLE_VERBS = new Set(['query', 'get', 'create', 'copy', 'update', 'count', 'stats', 'describe', 'delete', 'export', 'children', 'download', 'variants', 'columns', 'actions', 'bulk-insert', 'bulk-edit', 'bulk-delete', 'apis', 'api-doc', 'api-call', 'developer', 'widget-form'])
+      const tableInWords = () => rest.find((w) => !w.startsWith('-')) ?? before.find((w, i) => i > 0 && !w.startsWith('-') && (TABLE_VERBS.has(before[i - 1]!) || before[i - 1] === 'audit' || before[i - 1] === 'saved-view'))
       const writesField = command.parent?.name() === 'table' && (WRITE_FIELD_FLAGS[command.name()] ?? []).includes(previous)
+      const isShortFieldsFlag = previous === '-f' && (command.name() === 'query' || command.name() === 'export' || command.name() === 'children')
       if (current.startsWith('-')) {
         add(command.options.filter((o) => !o.hidden).flatMap((o) => [o.long, o.short].filter(Boolean) as string[]))
         add(program.options.flatMap((o) => [o.long].filter(Boolean) as string[]))
-      } else if (['--where', '-w', '--order', '--fields', '-f', ...SET_FLAGS, '--values', '-v'].includes(previous) || (previous === '-f' && command.name() === 'query') || writesField) {
+      } else if (['--where', '-w', '--order', '--fields', ...SET_FLAGS, '--values', '-v'].includes(previous) || isShortFieldsFlag || writesField) {
         const table = tableInWords()
         let fields: string[] = []
         try {
@@ -146,18 +153,19 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
         const m = meta()
         const parent = command.parent?.name()
         const verb = command.name()
-        if (parent === 'table' || ['query', 'get'].includes(verb)) {
+        const positionalCount = rest.filter((w) => !w.startsWith('-')).length
+        if (((parent === 'table' && verb !== 'list') || ['query', 'get'].includes(verb)) && positionalCount === 0) {
           // a command that writes offers the tables that take that write from this user (permission and capability)
           const write = parent === 'table' ? TABLE_WRITES[verb] : undefined
           add(Object.entries((m?.tables ?? {}) as Record<string, Record<string, unknown>>).filter(([, t]) => !write || tablePermits(t, write)).map(([name]) => name))
         }
-        else if (parent === 'process' || verb === 'run') add(Object.keys(m?.processes ?? {}))
-        else if (parent === 'widget') add(Object.keys(m?.widgets ?? {}))
-        else if (parent === 'report') add(Object.keys(m?.reports ?? {}))
-        else if (parent === 'apps') add(Object.keys(m?.apps ?? {}))
+        else if (((parent === 'process' && verb !== 'list') || verb === 'run') && positionalCount === 0) add(Object.keys(m?.processes ?? {}))
+        else if (parent === 'widget' && verb !== 'list' && positionalCount === 0) add(Object.keys(m?.widgets ?? {}))
+        else if (parent === 'report' && verb !== 'list' && positionalCount === 0) add(Object.keys(m?.reports ?? {}))
+        else if (parent === 'apps' && verb !== 'list' && positionalCount === 0) add(Object.keys(m?.apps ?? {}))
         else if (parent === 'help' && verb === 'show') add(rest.length === 0 ? ['table', 'process', 'app', 'widget', 'instance'] : Object.keys((rest[0] === 'table' ? m?.tables : rest[0] === 'process' ? m?.processes : rest[0] === 'app' ? m?.apps : rest[0] === 'widget' ? m?.widgets : {}) ?? {}))
         else if (verb === 'tables' && previous === '--app') add(Object.keys(m?.apps ?? {}))
-        else if (verb === 'completion') add(['bash', 'zsh', 'fish', 'pwsh'])
+        else if (verb === 'completion' && positionalCount === 0) add(['bash', 'zsh', 'fish', 'pwsh'])
       }
       process.stdout.write([...out].sort().join('\n') + (out.size ? '\n' : ''))
     })

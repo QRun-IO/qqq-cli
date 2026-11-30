@@ -185,7 +185,7 @@ export function viewToQuery(tableMeta: J, joins: ExposedJoin[], view: RecordQuer
         removed.add(criterion.fieldName)
         continue
       }
-      if (found.field.type === 'BOOLEAN' && criterion.operator && !['EQUALS', 'IS_BLANK', 'IS_NOT_BLANK', 'TRUE', 'FALSE'].includes(criterion.operator)) {
+      if (found.field.type === 'BOOLEAN' && criterion.operator && !['EQUALS', 'NOT_EQUALS', 'IS_BLANK', 'IS_NOT_BLANK', 'TRUE', 'FALSE'].includes(criterion.operator)) {
         reasons.add(`${String(found.field.label ?? criterion.fieldName)} has an unsupported operator: ${criterion.operator}`)
         continue
       }

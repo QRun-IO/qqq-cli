@@ -49,6 +49,15 @@ export function isBrokenPipe(error: unknown): boolean {
  * else was going on: the process exits from the stream's error event, from a write that throws, and
  * from an uncaught error that is one, so no later code can turn it into a failure.
  */
+let brokenPipeListener: ((error: Error) => void) | undefined
+
+/** Detaches the CLI's uncaughtException broken-pipe handler so the bundled TUI's terminal-restoring crash handler runs first. */
+export function detachBrokenPipeExit(): void {
+  if (!brokenPipeListener) return
+  process.off('uncaughtException', brokenPipeListener)
+  brokenPipeListener = undefined
+}
+
 export function exitOnBrokenPipe(streams: Array<NodeJS.WriteStream> = [process.stdout, process.stderr], exit: (code: number) => void = (code) => process.exit(code), on: (event: 'uncaughtException', listener: (error: Error) => void) => unknown = (event, listener) => process.on(event, listener)): void {
   for (const stream of streams) {
     stream.on('error', (error) => {
@@ -56,13 +65,15 @@ export function exitOnBrokenPipe(streams: Array<NodeJS.WriteStream> = [process.s
       else throw error
     })
   }
-  on('uncaughtException', (error) => {
+  const listener = (error: Error) => {
     if (isBrokenPipe(error)) exit(0)
     else {
       process.stderr.write(`${error.stack ?? error.message}\n`)
       process.exit(1)
     }
-  })
+  }
+  if (streams[0] === process.stdout) brokenPipeListener = listener
+  on('uncaughtException', listener)
 }
 
 /** Exit codes, as in the design doc (KofTwentyTwo ADR-0031 shape). */

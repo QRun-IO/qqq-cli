@@ -65,22 +65,23 @@ export async function auth0SignIn(options: { server: string; values: Auth0Values
   if (values.audience) params.set('audience', values.audience)
   const timer = setTimeout(() => settle.reject(new Error('Sign-in timed out waiting for the browser')), options.timeoutMillis ?? 300_000)
   const onAbort = () => settle.reject(new Error('Sign-in cancelled'))
-  options.signal?.addEventListener('abort', onAbort, { once: true })
+  if (options.signal?.aborted) onAbort()
+  else options.signal?.addEventListener('abort', onAbort, { once: true })
   try {
     options.onUrl(`${values.baseUrl}/authorize?${params}`)
     const { code } = readAuthorizationCallback(await callback, state)
-    const f = options.fetch ?? fetch
     const response = await fetch(`${values.baseUrl}/oauth/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams({ grant_type: 'authorization_code', client_id: values.clientId, code, code_verifier: pkce.verifier, redirect_uri: redirectUri }).toString() })
     const body = await response.json().catch(() => ({})) as { access_token?: string; error?: string; error_description?: string }
     if (!response.ok || !body.access_token) throw new Error(`Exchanging the code failed: ${body.error_description ?? body.error ?? response.status}`)
     // the backend checks the Auth0 JWT and opens its own session
-    const session = await createSession(options.server, { accessToken: body.access_token }, options.clientChannel, f)
+    const session = await createSession(options.server, { accessToken: body.access_token }, options.clientChannel, options.fetch ?? fetch)
     const login = { kind: 'session' as const, authType: 'AUTH_0', sessionUUID: session.sessionUUID, user: (session.values.user ?? {}) as Record<string, unknown>, createdAt: new Date().toISOString() }
     await writeLogin(options.secrets, options.target, login)
     return login
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', onAbort)
+    server.closeAllConnections?.()
     server.close()
   }
 }

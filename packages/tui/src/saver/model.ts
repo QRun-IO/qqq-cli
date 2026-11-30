@@ -173,6 +173,10 @@ export class EventRate {
   get total(): number {
     return this.times.length
   }
+
+  reset(): void {
+    this.times = []
+  }
 }
 
 /** The events of this session's realtime stream (store.ts notes each one). */

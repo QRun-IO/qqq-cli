@@ -17,13 +17,19 @@ import { basename, dirname, join } from 'node:path'
 
 export class UnsafeFileNameError extends Error {}
 
-/** The final path component of a server-supplied name (either separator); throws on empty, `.`, `..` or control characters. */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
+/** The final path component of a server-supplied name (either separator); throws on empty, `.`, `..` or control characters, and sanitizes characters or device names Windows forbids. */
 export function safeFileName(name: unknown): string {
-  const base = String(name ?? '').replace(/\\/g, '/').split('/').pop() ?? ''
-  if (!base.trim() || base === '.' || base === '..' || /[\u0000-\u001f\u007f]/.test(base)) {
+  const raw = String(name ?? '').replace(/\\/g, '/').split('/').pop() ?? ''
+  if (!raw.trim() || raw === '.' || raw === '..' || /[\u0000-\u001f\u007f]/.test(raw)) {
     throw new UnsafeFileNameError(`unsafe file name from server: ${JSON.stringify(String(name ?? ''))}`)
   }
-  return base
+  const cleaned = raw.replace(/[<>:"|?*]/g, '_').replace(/[. ]+$/, '')
+  if (!cleaned.trim() || cleaned === '.' || cleaned === '..') {
+    throw new UnsafeFileNameError(`unsafe file name from server: ${JSON.stringify(String(name ?? ''))}`)
+  }
+  return WINDOWS_RESERVED.test(cleaned) ? `_${cleaned}` : cleaned
 }
 
 const STAMP_AT_END = /_\d{4}-\d{2}-\d{2}_\d{6}$/

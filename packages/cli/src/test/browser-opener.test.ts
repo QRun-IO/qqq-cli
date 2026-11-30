@@ -31,3 +31,22 @@ test('Windows browser opener preserves OAuth query parameters without shell inte
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, url)
 })
+
+test('browser opener refuses non-http(s) URLs', () => {
+  const original = childProcess.spawn
+  let spawned = false
+  childProcess.spawn = ((..._args: unknown[]) => {
+    spawned = true
+    return Object.assign(new EventEmitter(), { unref() {} })
+  }) as typeof childProcess.spawn
+  syncBuiltinESMExports()
+  try {
+    openInBrowser('file:///C:/Windows/System32/calc.exe')
+    openInBrowser('\\\\evil.example\\share\\tool.exe')
+    openInBrowser('javascript:alert(1)')
+  } finally {
+    childProcess.spawn = original
+    syncBuiltinESMExports()
+  }
+  assert.equal(spawned, false)
+})

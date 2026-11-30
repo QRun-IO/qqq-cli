@@ -127,9 +127,19 @@ const MAX_LINKS = 40
  */
 export class SseParser {
   private buffer = ''
+  private pendingCr = false
 
   push(text: string): AssistantEvent[] {
-    this.buffer += text.replace(/\r\n?/g, '\n')
+    let chunk = text
+    if (this.pendingCr) {
+      this.pendingCr = false
+      if (chunk.startsWith('\n')) chunk = chunk.slice(1)
+    }
+    if (chunk.endsWith('\r')) {
+      this.pendingCr = true
+      chunk = chunk.slice(0, -1) + '\n'
+    }
+    this.buffer += chunk.replace(/\r\n?/g, '\n')
     const events: AssistantEvent[] = []
     let end: number
     while ((end = this.buffer.indexOf('\n\n')) >= 0) {
@@ -143,6 +153,7 @@ export class SseParser {
 
   /** The last frame when the stream ended without a blank line. */
   flush(): AssistantEvent[] {
+    this.pendingCr = false
     const rest = this.buffer
     this.buffer = ''
     const event = rest.trim() ? parseFrame(rest) : undefined

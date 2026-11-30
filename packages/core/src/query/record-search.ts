@@ -52,12 +52,24 @@ const str = (v: unknown): string => (v === null || v === undefined ? '' : String
 
 /** The snippet of a highlight: "Email: ada@example.test", the match marked with the given brackets. */
 export function highlightText(h: SearchHighlight, mark: [string, string] = ['', '']): string {
-  const text = str(h.text).replace(/\s+/g, ' ')
-  let out = text
+  let out = str(h.text)
   if (mark[0] || mark[1]) {
-    const spans = (h.matches ?? []).filter((m) => typeof m.start === 'number' && typeof m.end === 'number' && m.end! > m.start!).sort((a, b) => b.start! - a.start!)
-    for (const m of spans) out = `${out.slice(0, m.start)}${mark[0]}${out.slice(m.start, m.end)}${mark[1]}${out.slice(m.end)}`
+    const raw = (h.matches ?? []).filter((m) => typeof m.start === 'number' && typeof m.end === 'number' && m.end! > m.start!).sort((a, b) => a.start! - b.start!)
+    const merged: Array<{ start: number; end: number }> = []
+    for (const m of raw) {
+      const start = Math.max(0, Math.min(out.length, m.start!))
+      const end = Math.max(start, Math.min(out.length, m.end!))
+      if (end <= start) continue
+      const prev = merged[merged.length - 1]
+      if (prev && start <= prev.end) prev.end = Math.max(prev.end, end)
+      else merged.push({ start, end })
+    }
+    for (let i = merged.length - 1; i >= 0; i--) {
+      const m = merged[i]!
+      out = `${out.slice(0, m.start)}${mark[0]}${out.slice(m.start, m.end)}${mark[1]}${out.slice(m.end)}`
+    }
   }
+  out = out.replace(/\s+/g, ' ')
   const label = h.fieldLabel ?? h.fieldName
   return label ? `${label}: ${out}` : out
 }

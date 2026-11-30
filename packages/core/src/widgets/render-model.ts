@@ -182,7 +182,7 @@ export function widgetToBlocks(data: unknown, context: WidgetContext = {}): Rend
       if (w.html || w.text) blocks.push({ kind: 'text', text: typeof w.text === 'string' ? w.text : htmlToText(str(w.html)) })
       break
     case 'alert': {
-      if (w.hideWidget === true || (!w.html && !w.message && !w.text)) break
+      if (w.hideWidget === true || (!w.html && !w.message && !w.text && !(Array.isArray(w.bulletList) && w.bulletList.length))) break
       const level = String(w.alertType ?? 'INFO').toLowerCase()
       const items = Array.isArray(w.bulletList) ? (w.bulletList as unknown[]).map((b) => `• ${htmlToText(str(b))}`).join('\n') : ''
       blocks.push({ kind: 'alert', level: level === 'warning' || level === 'error' || level === 'success' ? level : 'info', text: [typeof w.text === 'string' ? w.text : htmlToText(str(w.html ?? w.message)), items].filter(Boolean).join('\n') })
@@ -440,20 +440,21 @@ export function blocksToText(blocks: RenderBlock[], options: { width?: number; a
         out.push(`${b.label ? `${b.label}: ` : ''}${b.value}${b.context ? ` ${b.context}` : ''}${delta}`)
         break
       }
-      case 'table': out.push(formatTable(b.rows, b.columns, b.headers)); break
+      case 'table': out.push(formatTable(b.rows, b.columns, b.headers, 60, width)); break
       case 'series': {
         const rows = b.labels.map((label, i) => Object.fromEntries([['label', label], ...b.datasets.map((d) => [d.label || 'value', d.data[i] ?? ''])]))
         const columns = ['label', ...b.datasets.map((d) => d.label || 'value')]
         if (b.datasets.length === 1 && b.datasets[0]!.data.length) {
-          const max = Math.max(...b.datasets[0]!.data.map((n) => Math.abs(n)), 1)
+          const finite = b.datasets[0]!.data.map((n) => (Number.isFinite(n) ? n : 0))
+          const max = Math.max(...finite.map((n) => Math.abs(n)), 1)
           const labelWidth = Math.min(24, Math.max(...b.labels.map((l) => l.length), 1))
           const barWidth = Math.max(8, Math.min(40, width - labelWidth - 14))
           b.labels.forEach((label, i) => {
-            const n = b.datasets[0]!.data[i] ?? 0
+            const n = finite[i] ?? 0
             out.push(`${label.slice(0, labelWidth).padEnd(labelWidth)}  ${bar.repeat(Math.round((Math.abs(n) / max) * barWidth)).padEnd(barWidth)}  ${n.toLocaleString()}`)
           })
         } else {
-          out.push(formatTable(rows, columns, columns))
+          out.push(formatTable(rows, columns, columns, 60, width))
         }
         break
       }

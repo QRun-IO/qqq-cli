@@ -53,10 +53,13 @@ export class PickerOverlay implements Overlay {
   }
 
   onKey(key: Key): void {
-    if (key.name === 'escape') return this.store.closeOverlay(this)
-    if (key.name === 'down') this.index = Math.min(this.options.length - 1, this.index + 1)
+    if (key.name === 'escape') {
+      clearTimeout(this.timer)
+      return this.store.closeOverlay(this)
+    }
+    if (key.name === 'down') this.index = Math.min(Math.max(0, this.options.length - 1), this.index + 1)
     else if (key.name === 'up') this.index = Math.max(0, this.index - 1)
-    else if (key.name === 'pagedown') this.index = Math.min(this.options.length - 1, this.index + 10)
+    else if (key.name === 'pagedown') this.index = Math.min(Math.max(0, this.options.length - 1), this.index + 10)
     else if (key.name === 'pageup') this.index = Math.max(0, this.index - 10)
     else if (key.name === 'return') {
       const o = this.options[this.index]

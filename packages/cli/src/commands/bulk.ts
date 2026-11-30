@@ -119,7 +119,7 @@ export function registerBulk(program: Command, ctx: () => Context): void {
       if (!processName) throw new UsageError(`${meta.label} offers no bulk insert to you.`)
       if (options.template !== undefined) return await saveTemplates(c, processName, name, options)
       if (!options.file) throw new UsageError('--file <path> names the file to load (or --template to get a template).')
-      await runFileLoad(c, meta, processName, options, undefined)
+      await runFileLoad(c, meta, processName, options, false, undefined)
     })
 
   addFileOptions(addReviewOptions(addSelectOptions(table.command('bulk-edit <table>')
@@ -135,8 +135,8 @@ export function registerBulk(program: Command, ctx: () => Context): void {
       requireBulk(meta, 'edit', options.file ? processes.editWithFile : processes.edit)
       if (options.file) {
         if (!processes.editWithFile) throw new UsageError(`${meta.label} offers no bulk edit with a file to you.`)
-        if (options.records || options.where || options.filterJson || options.allRecords || options.set || options.clear) throw new UsageError('With --file the file rows choose the records and the values; -r/--where/--set/--clear do not apply.')
-        return await runFileLoad(c, meta, processes.editWithFile, options, options.key)
+        if (options.records || options.where || options.group || options.filterJson || options.allRecords || options.set || options.clear) throw new UsageError('With --file the file rows choose the records and the values; -r/--where/--group/--set/--clear do not apply.')
+        return await runFileLoad(c, meta, processes.editWithFile, options, true, options.key)
       }
       if (!processes.edit) throw new UsageError(`${meta.label} offers no bulk edit to you.`)
       if (!options.set?.length && !options.clear?.length && !options.interactive) throw new UsageError('Give the new values with --set field=value (or --clear field), or -i to choose them on the terminal.')
@@ -220,7 +220,7 @@ function interruptible(c: Context): { signal: AbortSignal; done: () => void } {
  * submit with --yes or after a y; --dry-run stops after the validation; without a terminal and
  * without --yes the run is cancelled and the command exits 2.
  */
-function reviewer(c: Context, options: ReviewOptions, state: { needYes?: boolean; dryRun?: boolean }, verb: string) {
+function reviewer(c: Context, options: ReviewOptions, state: { needYes?: boolean; dryRun?: boolean }, verb: string, signal: AbortSignal) {
   const canPrompt = Boolean(process.stdin.isTTY)
   return async (ctx: ReviewContext): Promise<ReviewDecision | typeof BACK> => {
     if (options.validate && options.skipValidation) throw new UsageError('--validate and --skip-validation exclude each other.')
@@ -232,12 +232,12 @@ function reviewer(c: Context, options: ReviewOptions, state: { needYes?: boolean
           state.needYes = true
           return 'cancel'
         }
-        const answer = await ask(`${verb} now without full validation? [y/N${ctx.canGoBack ? '/b' : ''}] `)
+        const answer = await ask(`${verb} now without full validation? [y/N${ctx.canGoBack ? '/b' : ''}] `, { signal })
         if (ctx.canGoBack && /^b/i.test(answer)) return BACK
         return /^y/i.test(answer) ? 'skip' : 'cancel'
       }
       if (c.options.yes || !canPrompt) return 'validate'
-      const answer = await ask(`Validate fully before you ${verb.toLowerCase()} (v), ${verb.toLowerCase()} now without validation (r)${ctx.canGoBack ? ', go back (b)' : ''}, or cancel (c)? [V/r${ctx.canGoBack ? '/b' : ''}/c] `)
+      const answer = await ask(`Validate fully before you ${verb.toLowerCase()} (v), ${verb.toLowerCase()} now without validation (r)${ctx.canGoBack ? ', go back (b)' : ''}, or cancel (c)? [V/r${ctx.canGoBack ? '/b' : ''}/c] `, { signal })
       if (ctx.canGoBack && /^b/i.test(answer)) return BACK
       if (/^c/i.test(answer)) return 'cancel'
       return /^r/i.test(answer) ? 'skip' : 'validate'
@@ -251,20 +251,20 @@ function reviewer(c: Context, options: ReviewOptions, state: { needYes?: boolean
       state.needYes = true
       return 'cancel'
     }
-    const answer = await ask(`${verb}? [y/N${ctx.canGoBack ? '/b' : ''}] `)
+    const answer = await ask(`${verb}? [y/N${ctx.canGoBack ? '/b' : ''}] `, { signal })
     if (ctx.canGoBack && /^b/i.test(answer)) return BACK
     return /^y/i.test(answer) ? 'submit' : 'cancel'
   }
 }
 
 /** Runs the kernel driver with the shared screen printing, Ctrl-C handling and endings. */
-async function drive(c: Context, meta: Json, processName: string, options: ReviewOptions, verb: string, setup: (state: { needYes?: boolean; dryRun?: boolean }, review: ReturnType<typeof reviewer>) => Omit<Parameters<typeof runBulkProcess>[0], 'baseUrl' | 'fetch' | 'meta' | 'review'>): Promise<BulkOutcome | undefined> {
+async function drive(c: Context, meta: Json, processName: string, options: ReviewOptions, verb: string, setup: (state: { needYes?: boolean; dryRun?: boolean }, review: ReturnType<typeof reviewer>, signal: AbortSignal) => Omit<Parameters<typeof runBulkProcess>[0], 'baseUrl' | 'fetch' | 'meta' | 'review'>): Promise<BulkOutcome | undefined> {
   const procMeta = await c.unwrap(c.client.GET('/qqq/v1/metaData/process/{processName}', { params: { path: { processName } } })) as unknown as ProcessMeta
   const tableVariant = options.variant !== undefined || meta.backendDetails ? variantParam(await chooseVariant(c, meta, options.variant)) : undefined
   const fetchImpl = authenticatedFetch(c.target)
   const state: { needYes?: boolean; dryRun?: boolean } = {}
-  const review = reviewer(c, options, state, verb)
   const { signal, done } = interruptible(c)
+  const review = reviewer(c, options, state, verb, signal)
   let outcome: BulkOutcome
   try {
     outcome = await runBulkProcess({
@@ -288,7 +288,7 @@ async function drive(c: Context, meta: Json, processName: string, options: Revie
         const text = screenText(screen.filter((b) => b.kind !== 'form'))
         if (text) c.note(`\n== ${step.label ?? step.name} ==\n${text}`)
       },
-      ...setup(state, review),
+      ...setup(state, review, signal),
     })
   } catch (error) {
     if (error instanceof BulkDeclinedError) {
@@ -332,7 +332,7 @@ async function runSelected(c: Context, meta: Json, processName: string, options:
     throw error
   }
   const fetchImpl = authenticatedFetch(c.target)
-  await drive(c, meta, processName, options, kind === 'edit' ? 'Update the records' : 'Delete the records', () => ({
+  await drive(c, meta, processName, options, kind === 'edit' ? 'Update the records' : 'Delete the records', (_state, _review, signal) => ({
     records,
     editForm: async ({ step, fields, values }) => {
       const names = new Set(fields.map((f) => f.name))
@@ -361,14 +361,14 @@ async function runSelected(c: Context, meta: Json, processName: string, options:
       }
       if (options.interactive) {
         c.note(`Fields: ${fields.map((f) => `${f.label} (${f.name})`).join(', ')}`)
-        const answer = await ask(`Fields to change (comma-separated names or labels${enabled.length ? `; Enter keeps ${enabled.join(', ')}` : ''}): `)
+        const answer = await ask(`Fields to change (comma-separated names or labels${enabled.length ? `; Enter keeps ${enabled.join(', ')}` : ''}): `, { signal })
         for (const n of answer.split(',').map((x) => x.trim()).filter(Boolean)) {
           const fieldName = resolveName(n)
           if (!enabled.includes(fieldName)) enabled.push(fieldName)
         }
         if (!enabled.length) throw new UsageError('No fields chosen; nothing to change.')
         c.note('An empty answer clears the field in every record.')
-        await promptForm(session, { only: enabled })
+        await promptForm(session, { only: enabled, signal })
       }
       const problems = session.validate(enabled.filter((n) => session.values[n] !== null && session.values[n] !== undefined))
       if (Object.keys(problems).length) throw new UsageError(Object.entries(problems).map(([f, m]) => `${session.fields[f]?.label ?? f} ${m}`).join('; '))
@@ -379,7 +379,7 @@ async function runSelected(c: Context, meta: Json, processName: string, options:
 }
 
 /** bulk-insert and bulk-edit --file: upload, mapping, value mapping, review, result. */
-async function runFileLoad(c: Context, meta: Json, processName: string, options: FileOptions & ReviewOptions, key: string | undefined): Promise<void> {
+async function runFileLoad(c: Context, meta: Json, processName: string, options: FileOptions & ReviewOptions, isBulkEdit: boolean, key: string | undefined): Promise<void> {
   const path = options.file!
   const bytes = readFileArg(path, '--file')
   const fetchImpl = authenticatedFetch(c.target)
@@ -387,7 +387,6 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
   if (layout && !['FLAT', 'TALL', 'WIDE'].includes(layout)) throw new UsageError(`--layout ${options.layout}: one of FLAT, TALL, WIDE`)
   const doc = options.mapping ? readMappingFile(options.mapping) : undefined
   let saved: SavedBulkLoadProfile | undefined
-  const isBulkEdit = key !== undefined
   if (options.saved) {
     if (!savedBulkLoadProfilesAvailable(await c.metaData() as unknown as Json)) throw new UsageError('This server offers no saved bulk load profiles.')
     try {
@@ -397,7 +396,7 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
       throw error
     }
   }
-  const outcome = await drive(c, meta, processName, options, isBulkEdit ? 'Update the records' : 'Load the file', () => ({
+  const outcome = await drive(c, meta, processName, options, isBulkEdit ? 'Update the records' : 'Load the file', (_state, _review, signal) => ({
     file: { name: basename(path), bytes, type: contentTypeOf(path) },
     values: { tableName: String(meta.name) },
     savedProfile: saved,
@@ -409,9 +408,9 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
       if (options.header === false && mapping.hasHeaderRow) for (const w of setHasHeaderRow(mapping, false, ctx.file)) c.note(`warning: ${w}`)
       if (layout) mapping.layout = layout as BulkMapping['layout']
       applyFlags(mapping, ctx, options, meta)
-      if (isBulkEdit) mapping.keyFields = await chooseKey(ctx, key!, mapping)
+      if (isBulkEdit && key !== undefined) mapping.keyFields = await chooseKey(ctx, key, mapping)
       if (options.interactive) {
-        const edited = await editMapping(c, ctx, mapping)
+        const edited = await editMapping(c, ctx, mapping, signal)
         if (edited === BACK) return BACK
         mapping = edited
       } else if (!options.quiet) {
@@ -427,7 +426,7 @@ async function runFileLoad(c: Context, meta: Json, processName: string, options:
       }
       return mapping
     },
-    mapValues: async (ctx) => mapValues(c, ctx, Boolean(options.interactive)),
+    mapValues: async (ctx) => mapValues(c, ctx, Boolean(options.interactive), signal),
   }))
   if (outcome?.mapping && options.saveProfile && outcome.structure && outcome.file) {
     try {
@@ -528,17 +527,17 @@ function showMapping(c: Context, ctx: MappingContext, mapping: BulkMapping): voi
  * layout, each mapped field's source, fields to add (grouped by table), fields whose values to
  * map; repeated until accepted. `b` goes back to the upload.
  */
-async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping): Promise<BulkMapping | typeof BACK> {
+async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping, signal?: AbortSignal): Promise<BulkMapping | typeof BACK> {
   const mapping = structuredClone(start)
   const columns = ctx.file.headers.map((h, i) => ({ col: ctx.file.letters[i] ?? columnLetter(i), header: h, preview: columnPreview(ctx.file, i, true).slice(0, 3).join(', ') }))
   c.note(`\n== ${ctx.step.label ?? ctx.step.name}: ${ctx.file.name ?? 'the file'} ==\n${formatTable(columns, ['col', 'header', 'preview'], ['Col', 'First row', 'Preview'])}`)
   const helps = (ctx.step.formFields ?? []).map((f) => (f as FieldMeta & { helpContents?: Array<{ contentAsText?: string; content?: string }> })).filter((f) => f.helpContents?.length)
   for (const f of helps) c.note(`  ${f.label}: ${stripTags(f.helpContents!.map((h) => h.contentAsText ?? h.content ?? '').join(' ')).trim()}`)
   for (;;) {
-    const header = await ask(`Does the first row hold headers? [${mapping.hasHeaderRow ? 'Y/n' : 'y/N'}] `)
+    const header = await ask(`Does the first row hold headers? [${mapping.hasHeaderRow ? 'Y/n' : 'y/N'}] `, { signal })
     if (header) for (const w of setHasHeaderRow(mapping, /^y/i.test(header), ctx.file)) c.note(`warning: ${w}`)
     if (ctx.structure.associations?.length) {
-      const answer = (await ask(`Layout: FLAT (one row per record), TALL (rows grouped into child records), WIDE (child records in extra columns) [${mapping.layout}]: `)).toUpperCase()
+      const answer = (await ask(`Layout: FLAT (one row per record), TALL (rows grouped into child records), WIDE (child records in extra columns) [${mapping.layout}]: `, { signal })).toUpperCase()
       if (['FLAT', 'TALL', 'WIDE'].includes(answer)) mapping.layout = answer as BulkMapping['layout']
     }
     const label = (n: string) => mappingRows({ ...mapping, fields: mapping.fields.filter((f) => f.name === n) }, ctx.structure, ctx.file)[0]?.field ?? n
@@ -546,7 +545,7 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
     for (const f of [...mapping.fields]) {
       const current = f.column !== undefined ? columnName(ctx.file, f.column, mapping.hasHeaderRow) : f.defaultValue !== undefined ? `=${String(f.defaultValue)}` : 'not mapped'
       for (;;) {
-        const answer = await ask(`  ${label(f.name)} (${current}): `)
+        const answer = await ask(`  ${label(f.name)} (${current}): `, { signal })
         if (!answer) break
         if (answer === '-') {
           mapping.fields = mapping.fields.filter((m) => m !== f)
@@ -578,7 +577,7 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
         groups.set(table, [...(groups.get(table) ?? []), `${u.isMain ? u.label : u.label.split(': ')[1]} (${u.name})`])
       }
       c.note(`Fields you can add:\n${[...groups].map(([t, fs]) => `  ${t}: ${fs.join(', ')}`).join('\n')}`)
-      const add = await ask('Add fields (comma-separated; Enter for none): ')
+      const add = await ask('Add fields (comma-separated; Enter for none): ', { signal })
       for (const text of add.split(',').map((x) => x.trim()).filter(Boolean)) {
         let f: ReturnType<typeof fieldByText>
         try {
@@ -590,7 +589,7 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
         let name = f.name
         if (f.isMany && mapping.layout === 'WIDE' && !/,\d+$/.test(name)) name = `${name},${mapping.fields.filter((m) => m.name.startsWith(`${f.name},`)).length}`
         for (;;) {
-          const answer = await ask(`  ${f.label}: column (header or letter) or =default value: `)
+          const answer = await ask(`  ${f.label}: column (header or letter) or =default value: `, { signal })
           if (!answer) break
           if (answer.startsWith('=')) {
             mapping.fields.push({ name, defaultValue: answer.slice(1) })
@@ -609,25 +608,33 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
     const columnFields = mapping.fields.filter((f) => f.column !== undefined)
     if (columnFields.length) {
       const current = columnFields.filter((f) => f.doValueMapping).map((f) => f.name)
-      const answer = await ask(`Map file values to table values for which fields? (comma-separated${current.length ? `; now: ${current.join(', ')}; - for none` : ''}; Enter keeps): `)
+      const answer = await ask(`Map file values to table values for which fields? (comma-separated${current.length ? `; now: ${current.join(', ')}; - for none` : ''}; Enter keeps): `, { signal })
       if (answer === '-') for (const f of columnFields) delete f.doValueMapping
       else if (answer) {
-        const names = answer.split(',').map((x) => fieldByText(ctx.structure, x.trim()).name)
+        const names: string[] = []
+        for (const x of answer.split(',').map((s) => s.trim()).filter(Boolean)) {
+          try { names.push(fieldByText(ctx.structure, x).name) }
+          catch (error) { c.note(`  ${error instanceof Error ? error.message : String(error)}`) }
+        }
         for (const f of columnFields) {
           if (names.includes(f.name.replace(/,\d+$/, '')) || names.includes(f.name)) f.doValueMapping = true
           else delete f.doValueMapping
         }
       }
-      const clear = mapping.isBulkEdit ? await ask('Clear a field when its file value is empty, for which fields? (comma-separated, Enter for none): ') : ''
+      const clear = mapping.isBulkEdit ? await ask('Clear a field when its file value is empty, for which fields? (comma-separated, Enter for none): ', { signal }) : ''
       if (clear) {
-        const names = clear.split(',').map((x) => fieldByText(ctx.structure, x.trim()).name)
+        const names: string[] = []
+        for (const x of clear.split(',').map((s) => s.trim()).filter(Boolean)) {
+          try { names.push(fieldByText(ctx.structure, x).name) }
+          catch (error) { c.note(`  ${error instanceof Error ? error.message : String(error)}`) }
+        }
         for (const f of columnFields) if (names.includes(f.name)) f.clearIfEmpty = true
       }
     }
     if (mapping.isBulkEdit) {
       const options = await ctx.keyFieldOptions()
       if (options.length) {
-        const answer = await ask(`Key fields that find each record (${options.map((o) => `${o.id} = ${o.label}`).join('; ')}) [${mapping.keyFields ?? ''}]: `)
+        const answer = await ask(`Key fields that find each record (${options.map((o) => `${o.id} = ${o.label}`).join('; ')}) [${mapping.keyFields ?? ''}]: `, { signal })
         if (answer) {
           const found = options.find((o) => o.id === answer || o.label.toLowerCase() === answer.toLowerCase())
           if (found) mapping.keyFields = found.id
@@ -639,7 +646,7 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
     const { errors, warnings } = checkMapping(mapping, ctx.structure, ctx.file)
     for (const w of warnings) c.note(`warning: ${w}`)
     if (errors.length) c.note(`Not ready:\n  ${errors.join('\n  ')}`)
-    const answer = await ask(`Use this mapping? [${errors.length ? 'y/N' : 'Y/n'}${ctx.canGoBack ? '/b' : ''}] (n edits again) `)
+    const answer = await ask(`Use this mapping? [${errors.length ? 'y/N' : 'Y/n'}${ctx.canGoBack ? '/b' : ''}] (n edits again) `, { signal })
     if (ctx.canGoBack && /^b/i.test(answer)) return BACK
     if (errors.length ? /^y/i.test(answer) : !/^n/i.test(answer)) return mapping
   }
@@ -651,7 +658,7 @@ async function editMapping(c: Context, ctx: MappingContext, start: BulkMapping):
  * possible-value fields, Enter keeps the known one); without one, a required field with unmapped
  * values stops with the values to map.
  */
-async function mapValues(c: Context, ctx: ValueMappingContext, interactive: boolean): Promise<Record<string, unknown> | typeof BACK> {
+async function mapValues(c: Context, ctx: ValueMappingContext, interactive: boolean, signal?: AbortSignal): Promise<Record<string, unknown> | typeof BACK> {
   const mapped: Record<string, unknown> = { ...ctx.mapped }
   const fetchImpl = authenticatedFetch(c.target)
   const label = String(ctx.field.label ?? ctx.field.name)
@@ -672,7 +679,7 @@ async function mapValues(c: Context, ctx: ValueMappingContext, interactive: bool
     for (;;) {
       const known = mapped[fileValue]
       const shown = known === undefined || known === null || known === '' ? '' : ` (${ctx.labels[String(known)] ?? String(known)})`
-      const answer = await ask(`  ${fileValue}${shown}${ctx.field.isRequired && !shown ? ' *' : ''}: `)
+      const answer = await ask(`  ${fileValue}${shown}${ctx.field.isRequired && !shown ? ' *' : ''}: `, { signal })
       if (answer === 'b' && ctx.canGoBack) return BACK
       if (!answer) {
         if (ctx.field.isRequired && !shown) {
@@ -703,14 +710,16 @@ async function mapValues(c: Context, ctx: ValueMappingContext, interactive: bool
 /** The header row and first rows of a local CSV (for saving a profile from a mapping document). */
 function localFileDescription(path: string): FileDescription {
   if (extname(path).toLowerCase() !== '.csv') throw new UsageError('--file: a CSV whose header names the columns (for an Excel file, save the profile from bulk-insert --save-profile)')
-  const rows = parseCsv(readFileSync(path, 'utf8')).slice(0, 6)
+  const text = new TextDecoder().decode(readFileArg(path, '--file'))
+  const rows = parseCsv(text).slice(0, 6)
   const width = Math.max(0, ...rows.map((r) => r.length))
   const headers = Array.from({ length: width }, (_, i) => rows[0]?.[i] ?? '')
   return readFileDescription({ headerValues: headers, headerLetters: headers.map((_, i) => columnLetter(i)), bodyValuesPreview: headers.map((_, i) => rows.slice(1).map((r) => r[i] ?? '')), fileBaseName: basename(path) })
 }
 
-/** A small RFC 4180 reader (quotes, doubled quotes, CRLF). */
-export function parseCsv(text: string): string[][] {
+/** A small RFC 4180 reader (quotes, doubled quotes, CRLF, UTF-8 BOM). */
+export function parseCsv(input: string): string[][] {
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input
   const rows: string[][] = []
   let row: string[] = []
   let cell = ''

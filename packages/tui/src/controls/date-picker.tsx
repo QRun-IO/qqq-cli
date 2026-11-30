@@ -303,9 +303,8 @@ export class DatePickerOverlay implements Overlay {
       left = Math.max(0, Math.min(a.x, sw - width))
       top = a.y + 1 + height <= sh ? a.y + 1 : Math.max(0, a.y - height)
     }
-    // Frame centres in screenWidth; a screenWidth of 2·left+width puts it at `left`
     return (
-      <Frame title={this.options.title} width={width} height={height} screenWidth={left === undefined ? sw : left * 2 + width} screenHeight={sh} {...(top === undefined ? {} : { top })}>
+      <Frame title={this.options.title} width={width} height={height} screenWidth={sw} screenHeight={sh} {...(left === undefined ? {} : { left })} {...(top === undefined ? {} : { top })}>
         {lines.map((l) => l.node)}
       </Frame>
     )

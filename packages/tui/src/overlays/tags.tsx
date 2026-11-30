@@ -36,6 +36,7 @@ export class TagOverlay implements Overlay {
   index = 0
   message = ''
   private timer?: ReturnType<typeof setTimeout>
+  private generation = 0
 
   constructor(private store: AppStore, private collab: Collaboration, readonly table: string, readonly pk: string, private onChange: (tags: TagEntry[]) => void) {
     this.reload()
@@ -47,7 +48,14 @@ export class TagOverlay implements Overlay {
   }
 
   find(): void {
-    this.collab.tags(this.table, this.search.value || undefined, 50).then((t) => { this.vocabulary = t }).catch((e) => { this.message = errorText(e) }).finally(() => this.store.bump())
+    const gen = ++this.generation
+    this.collab.tags(this.table, this.search.value || undefined, 50).then((t) => {
+      if (gen !== this.generation) return
+      this.vocabulary = t
+    }).catch((e) => {
+      if (gen !== this.generation) return
+      this.message = errorText(e)
+    }).finally(() => this.store.bump())
   }
 
   choices(): Array<{ label: string; tag?: TagEntry; create?: string }> {
@@ -67,14 +75,17 @@ export class TagOverlay implements Overlay {
   }
 
   onKey(key: Key): void {
-    if (key.name === 'escape') return this.store.closeOverlay(this)
+    if (key.name === 'escape') {
+      clearTimeout(this.timer)
+      return this.store.closeOverlay(this)
+    }
     if (key.name === 'tab') {
       this.focus = this.focus === 'applied' ? 'vocabulary' : 'applied'
       this.index = 0
       return
     }
     const list = this.focus === 'applied' ? this.applied : this.choices()
-    if (key.name === 'down') this.index = Math.min(list.length - 1, this.index + 1)
+    if (key.name === 'down') this.index = Math.min(Math.max(0, list.length - 1), this.index + 1)
     else if (key.name === 'up') this.index = Math.max(0, this.index - 1)
     else if (this.focus === 'applied' && (key.name === 'delete' || key.name === 'backspace' || key.name === 'return')) {
       const t = this.applied[this.index]
@@ -105,16 +116,26 @@ export class TagOverlay implements Overlay {
     const inner = width - 2
     const choices = this.choices()
     const rows = Math.max(3, Math.min(8, Math.floor((sh - 14) / 2)))
+    const appliedTop = this.focus === 'applied' ? Math.max(0, Math.min(this.index - Math.floor(rows / 2), this.applied.length - rows)) : 0
+    const vocabTop = this.focus === 'vocabulary' ? Math.max(0, Math.min(this.index - Math.floor(rows / 2), choices.length - rows)) : 0
+    const appliedShown = this.applied.slice(appliedTop, appliedTop + rows)
+    const vocabShown = choices.slice(vocabTop, vocabTop + rows)
     const line = (text: string, sel: boolean, fg = t.fg) => <text flexShrink={0} wrapMode="none" fg={sel ? t.selFg : fg} bg={sel ? t.selBg : undefined}>{pad(` ${text}`, inner)}</text>
     return (
       <Frame title={`Tags · ${this.store.meta?.tables?.[this.table]?.label ?? this.table} ${this.pk}`} width={width} height={rows * 2 + 9} screenWidth={sw} screenHeight={sh}>
         <Line text={` On this record${this.focus === 'applied' ? '  (Delete or Enter removes)' : ''}`} width={inner} fg={t.acc} />
-        {this.applied.length ? this.applied.slice(0, rows).map((tag, i) => <Zone key={`a${i}`} {...pickRow(() => { this.focus = 'applied'; this.index = i }, () => this.onKey({ name: 'return', sequence: '' }))}><box height={1}>{line(`${tag.label ?? tag.name}${tag.color ? `  [${tag.color}]` : ''}`, this.focus === 'applied' && i === this.index)}</box></Zone>) : <Line text="  (no tags)" width={inner} fg={t.dim} />}
-        {Array.from({ length: Math.max(0, rows - Math.max(1, this.applied.length)) }, (_, i) => <Line key={`pa${i}`} text="" width={inner} />)}
+        {this.applied.length ? appliedShown.map((tag, i) => {
+          const idx = appliedTop + i
+          return <Zone key={`a${idx}`} {...pickRow(() => { this.focus = 'applied'; this.index = idx }, () => this.onKey({ name: 'return', sequence: '' }))}><box height={1}>{line(`${tag.label ?? tag.name}${tag.color ? `  [${tag.color}]` : ''}`, this.focus === 'applied' && idx === this.index)}</box></Zone>
+        }) : <Line text="  (no tags)" width={inner} fg={t.dim} />}
+        {Array.from({ length: Math.max(0, rows - Math.max(1, appliedShown.length)) }, (_, i) => <Line key={`pa${i}`} text="" width={inner} />)}
         <Line text={' Add a tag  (type to search; Enter adds)'} width={inner} fg={t.acc} />
         <box paddingLeft={1}><EditorLine editor={this.search} width={inner - 2} focused={this.focus === 'vocabulary'} placeholder="search or name a new tag" /></box>
-        {choices.slice(0, rows).map((c, i) => <Zone key={`v${i}`} {...pickRow(() => { this.focus = 'vocabulary'; this.index = i }, () => this.onKey({ name: 'return', sequence: '' }))}><box height={1}>{line(c.label, this.focus === 'vocabulary' && i === this.index, c.create ? t.acc2 : t.fg)}</box></Zone>)}
-        {Array.from({ length: Math.max(0, rows - choices.length) }, (_, i) => <Line key={`pv${i}`} text="" width={inner} />)}
+        {vocabShown.map((c, i) => {
+          const idx = vocabTop + i
+          return <Zone key={`v${idx}`} {...pickRow(() => { this.focus = 'vocabulary'; this.index = idx }, () => this.onKey({ name: 'return', sequence: '' }))}><box height={1}>{line(c.label, this.focus === 'vocabulary' && idx === this.index, c.create ? t.acc2 : t.fg)}</box></Zone>
+        })}
+        {Array.from({ length: Math.max(0, rows - vocabShown.length) }, (_, i) => <Line key={`pv${i}`} text="" width={inner} />)}
         <Line text={` ${this.message}`} width={inner} fg={/fail|cannot|denied|error|not /i.test(this.message) ? t.err : t.dim} />
         <Line text=" Tab switches lists · Esc back · renaming or deleting tags is not in the UI API" width={inner} fg={t.dim} />
       </Frame>

@@ -221,9 +221,9 @@ export class ChoiceOverlay<T> implements Overlay {
     if (key.name === 'escape') {
       this.store.closeOverlay(this)
       this.onCancel?.()
-    } else if (key.name === 'down') this.index = Math.min(list.length - 1, this.index + 1)
+    } else if (key.name === 'down') this.index = Math.min(Math.max(0, list.length - 1), this.index + 1)
     else if (key.name === 'up') this.index = Math.max(0, this.index - 1)
-    else if (key.name === 'pagedown') this.index = Math.min(list.length - 1, this.index + 10)
+    else if (key.name === 'pagedown') this.index = Math.min(Math.max(0, list.length - 1), this.index + 10)
     else if (key.name === 'pageup') this.index = Math.max(0, this.index - 10)
     else if (key.name === 'return') {
       const c = list[this.index]

@@ -111,7 +111,7 @@ export async function getAudits(baseUrl: string, fetchImpl: typeof fetch, source
   if (!Array.isArray(records)) throw new Error('Invalid audit response')
   let total: number | null = null
   if (records.length === AUDIT_LIMIT) {
-    const count = (await callOperation(baseUrl, 'countTable', { path: { tableName: auditTable }, query: { includeDistinct: 'true' }, json: { filter: { criteria, booleanOperator: 'AND' } } }, fetchImpl)).data as J
+    const count = (await callOperation(baseUrl, 'countTable', { path: { tableName: auditTable }, query: { includeDistinct: 'true' }, json: { filter: { criteria, booleanOperator: 'AND' }, joins: [{ joinTable: 'auditTable', select: false, type: 'INNER' }] } }, fetchImpl)).data as J
     total = Number(count.distinctCount ?? count.count)
   }
   return { entries: groupAuditRows(records as J[], detail), total }

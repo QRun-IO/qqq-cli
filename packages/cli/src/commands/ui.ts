@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Command } from 'commander'
-import { UsageError, type Context } from '../context.js'
+import { UsageError, detachBrokenPipeExit, type Context } from '../context.js'
 
 /**
  * A qqq binary built with the terminal UI (scripts/build-binaries.mjs --with-tui) sets this before the
@@ -58,11 +58,23 @@ export function registerUi(program: Command, _ctx: () => Context): void {
       if (options.check === true) args.push('--check')
       if (options.check === false) args.push('--no-check')
       if (route.length) args.push('--', ...route)
-      if (globalThis.__qqqRunTui) return globalThis.__qqqRunTui(args)
+      if (globalThis.__qqqRunTui) {
+        detachBrokenPipeExit()
+        return globalThis.__qqqRunTui(args)
+      }
       const entry = tuiEntry()
       if (!existsSync(entry)) throw new UsageError(NO_TUI_MESSAGE)
-      const result = spawnSync(process.env.QQQ_BUN ?? 'bun', ['run', entry, ...args], { stdio: 'inherit' })
+      const bun = process.env.QQQ_BUN ?? 'bun'
+      const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bun)
+      const ignoreSigint = () => {}
+      process.on('SIGINT', ignoreSigint)
+      let result: ReturnType<typeof spawnSync>
+      try {
+        result = spawnSync(bun, ['run', entry, ...args], { stdio: 'inherit', shell: useShell })
+      } finally {
+        process.off('SIGINT', ignoreSigint)
+      }
       if (result.error) throw new UsageError(`Cannot start Bun (${result.error.message}); install it (https://bun.sh) or set QQQ_BUN.`)
-      process.exitCode = result.status ?? 1
+      process.exitCode = result.status ?? (result.signal === 'SIGINT' ? 130 : 1)
     })
 }

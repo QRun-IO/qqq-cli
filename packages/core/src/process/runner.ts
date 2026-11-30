@@ -221,7 +221,7 @@ export async function runProcess(options: RunnerOptions): Promise<RunOutcome> {
       } else if (missing.length) {
         throw new ProcessError(`step "${step.label ?? step.name}" needs ${missing.map((f) => f.name).join(', ')}`, processUUID)
       }
-      if (isLast) return { response, values: { ...response.values, ...known }, processUUID: processUUID!, steps, lastStep: step, lastScreen: options.present ? screen : undefined }
+      if (isLast && !hasInputs(step)) return { response, values: { ...response.values, ...known }, processUUID: processUUID!, steps, lastStep: step, lastScreen: options.present ? screen : undefined }
       takeStepFiles()
       const fileFields = fields.filter((f) => f.type === 'BLOB' && pendingFiles[f.name]).map((f) => f.name)
       for (const name of fileFields) delete values[name]
@@ -267,6 +267,7 @@ export async function runProcess(options: RunnerOptions): Promise<RunOutcome> {
 class AbortedSignal extends Error {}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms)
     signal?.addEventListener('abort', done, { once: true })

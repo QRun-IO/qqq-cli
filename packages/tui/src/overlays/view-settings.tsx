@@ -54,8 +54,9 @@ export class GridViewSettingsOverlay implements Overlay {
     this.defaults = defaultColumns(meta)
     this.view = readViewSettings(key)
     const all = Object.values(meta.fields).filter((f) => !f.isHidden).map((f) => f.name)
-    this.order = [...current, ...all.filter((n) => !current.includes(n))]
-    this.visible = new Set(current)
+    const known = current.filter((n) => Boolean(meta.fields[n]))
+    this.order = [...known, ...all.filter((n) => !known.includes(n))]
+    this.visible = new Set(known)
   }
 
   /** The grid options below the columns: the value cell holds only the value, `help` explains the selected one. */
@@ -134,17 +135,25 @@ export class GridViewSettingsOverlay implements Overlay {
     }
     const width = (delta: number) => {
       if (!name) return
-      const w = this.view.widths?.[name] ?? Math.max(this.meta.fields[name]!.label.length + 1, 8)
+      const label = this.meta.fields[name]?.label ?? name
+      const w = this.view.widths?.[name] ?? Math.max(label.length + 1, 8)
       this.view.widths = { ...(this.view.widths ?? {}), [name]: Math.max(3, Math.min(120, w + delta)) }
+    }
+    const visibleIdx = [...this.matching(), ...opts.map((_, i) => this.order.length + i)]
+    const stepRow = (delta: number) => {
+      if (!visibleIdx.length) return
+      const pos = visibleIdx.indexOf(this.row)
+      const nextPos = pos < 0 ? (delta > 0 ? 0 : visibleIdx.length - 1) : Math.max(0, Math.min(visibleIdx.length - 1, pos + delta))
+      this.row = visibleIdx[nextPos]!
     }
     if (key.name === 'escape') return this.store.closeOverlay(this)
     if (key.name === 'return' || (key.ctrl && key.name === 's')) return this.save()
     if (key.shift && key.name === 'up') return move(-1)
     if (key.shift && key.name === 'down') return move(1)
-    if (key.name === 'down') this.row = Math.min(total - 1, this.row + 1)
-    else if (key.name === 'up') this.row = Math.max(0, this.row - 1)
-    else if (key.name === 'pagedown') this.row = Math.min(total - 1, this.row + 10)
-    else if (key.name === 'pageup') this.row = Math.max(0, this.row - 10)
+    if (key.name === 'down') stepRow(1)
+    else if (key.name === 'up') stepRow(-1)
+    else if (key.name === 'pagedown') stepRow(10)
+    else if (key.name === 'pageup') stepRow(-10)
     else if (key.name === 'space') {
       if (onColumn && name) {
         if (this.visible.has(name)) this.visible.delete(name)
@@ -161,7 +170,7 @@ export class GridViewSettingsOverlay implements Overlay {
       delete widths[name]
       this.view.widths = widths
     } else if (ch === 'w' && name) {
-      this.store.open(new PromptOverlay(this.store, `Width of ${this.meta.fields[name]!.label}`, 'Cells (3 to 120); empty fits the column to its content.', (v) => {
+      this.store.open(new PromptOverlay(this.store, `Width of ${this.meta.fields[name]?.label ?? name}`, 'Cells (3 to 120); empty fits the column to its content.', (v) => {
         const widths = { ...(this.view.widths ?? {}) }
         if (!v.trim()) delete widths[name]
         else if (/^\d+$/.test(v.trim())) widths[name] = Math.max(3, Math.min(120, Number(v.trim())))
@@ -194,7 +203,7 @@ export class GridViewSettingsOverlay implements Overlay {
         items.push({ text: `${group} (${this.order.filter((x) => groupOf(x) === group && this.visible.has(x)).length} of ${this.order.filter((x) => groupOf(x) === group).length} shown)`, idx: -1 - items.length, heading: true })
         lastGroup = group
       }
-      items.push({ text: `${changed(n, i) ? '*' : ' '}${this.visible.has(n) ? g.check : g.uncheck} ${pad(this.meta.fields[n]!.label, 30)} ${this.view.widths?.[n] ? `width ${this.view.widths[n]}` : 'auto width'}`, idx: i })
+      items.push({ text: `${changed(n, i) ? '*' : ' '}${this.visible.has(n) ? g.check : g.uncheck} ${pad(this.meta.fields[n]?.label ?? n, 30)} ${this.view.widths?.[n] ? `width ${this.view.widths[n]}` : 'auto width'}`, idx: i })
     })
     items.push(
       ...opts.map((o, i) => ({ text: `    ${pad(o.label, 31)} ${o.value}`, idx: this.order.length + i })),

@@ -51,7 +51,7 @@ export function registerMisc(program: Command, ctx: () => Context): void {
       }
       const started = Date.now()
       const loaded = await loadDashboard(c.server, fetchImpl, home.widgets, { widgets: (metaData.widgets ?? {}) as Record<string, Json> })
-      if (c.format === 'json' || c.format === 'yaml') {
+      if (c.format === 'json' || c.format === 'yaml' || c.options.query) {
         c.print({ data: { ...home, items: rows, widgets: loaded.map((w) => ({ name: w.name, label: w.label, type: w.type, gridColumns: w.gridColumns, isCard: w.isCard, data: w.data, skipped: w.skipped, error: w.error })) } })
         return
       }
@@ -71,7 +71,7 @@ export function registerMisc(program: Command, ctx: () => Context): void {
       const c = ctx()
       const metaData = await c.metaData() as unknown as Json
       const home = homePage(metaData)
-      if (c.format === 'json' || c.format === 'yaml') {
+      if (c.format === 'json' || c.format === 'yaml' || c.options.query) {
         c.print({ data: home })
         return
       }
@@ -118,7 +118,8 @@ export function registerMisc(program: Command, ctx: () => Context): void {
       const t = c.target
       const origin = t.server
       const controller = new AbortController()
-      process.on('SIGINT', () => controller.abort())
+      const onSigint = () => controller.abort()
+      process.on('SIGINT', onSigint)
       const session = await sessionCookieHeaderFor(t)
       const stream = openRealtimeStream({ baseUrl: origin, token: () => currentToken(t), clientChannel: CLIENT_CHANNEL, signal: controller.signal, ...(session ? { headers: { Cookie: session } } : {}) } as never)
       try {
@@ -126,6 +127,8 @@ export function registerMisc(program: Command, ctx: () => Context): void {
       } catch (error) {
         // Ctrl-C ends a follow as `tail -f` does: quietly, exit 130
         if (!controller.signal.aborted) throw error
+      } finally {
+        process.off('SIGINT', onSigint)
       }
       if (controller.signal.aborted) process.exitCode = 130
       async function follow(messages: typeof stream): Promise<void> {

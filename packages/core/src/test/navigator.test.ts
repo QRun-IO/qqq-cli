@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { completePath, createFolder, expandPath, formatSize, listDirectory, readFilePreferences, startDirForSave, writeFilePreferences } from '../files/navigator.js'
+import { completePath, createFolder, expandPath, formatSize, listDirectory, listRoots, readFilePreferences, silentDownloadPath, startDirForSave, writeFilePreferences } from '../files/navigator.js'
 
 test('listings put directories first and hide dot files unless asked', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qqq-nav-'))
@@ -27,8 +27,13 @@ test('listings put directories first and hide dot files unless asked', () => {
     assert.deepEqual(completePath('nothing', { cwd: dir }).candidates, [])
     assert.equal(createFolder(dir, 'new'), join(dir, 'new'))
     assert.throws(() => createFolder(dir, 'a/b'), /slash/)
+    assert.throws(() => createFolder(dir, '..'))
+    assert.throws(() => createFolder(dir, 'CON'))
+    assert.throws(() => createFolder(dir, 'bad:name'))
     assert.equal(expandPath('~'), homedir())
     assert.equal(expandPath('x', dir), join(dir, 'x'))
+    assert.equal(silentDownloadPath('CON.csv', { downloadDir: dir }), join(dir, '_CON.csv'))
+    assert.ok(listRoots().length >= 1)
     assert.deepEqual([formatSize(512), formatSize(1536), formatSize(5 * 1024 * 1024)], ['512 B', '1.5 KB', '5.0 MB'])
   } finally {
     rmSync(dir, { recursive: true, force: true })

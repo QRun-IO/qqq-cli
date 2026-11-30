@@ -5,7 +5,7 @@
 
 import { Option, type Command } from 'commander'
 import { decodeJwtClaims } from '@qrun-io/qqq-ui-api-client'
-import { SavedViewError, buildFilter, buildViewJson, callOperation, deleteSavedView, exposedJoins, findSavedView, joinFieldNames, listSavedViews, printFilter, resolveField, savedViewProcesses, storeSavedView, variantBody, viewToQuery, type QueryFilter, type SavedView, type SavedViewProcesses } from '@qrun-io/qqq-core'
+import { FilterLabelError, SavedViewError, buildFilter, buildViewJson, callOperation, deleteSavedView, exposedJoins, filterDateTimesToUtc, findSavedView, joinFieldNames, listSavedViews, printFilter, resolveField, resolveFilterLabels, savedViewProcesses, storeSavedView, variantBody, viewToQuery, type FieldMeta, type QueryFilter, type SavedView, type SavedViewProcesses } from '@qrun-io/qqq-core'
 import { UsageError, type Context } from '../context.js'
 import { authenticatedFetch, currentToken, getLogin } from '../session.js'
 import { ORDER_OPTION, countFooter, defaultFields, deprecatedOrderOption, orderFrom, positiveInt, readJson, type Json } from './shared.js'
@@ -99,16 +99,29 @@ export function registerSavedView(program: Command, ctx: () => Context): void {
     .option(...ORDER_OPTION)
     .addOption(deprecatedOrderOption())
     .option('--filter-json <json|file|->', 'a QueryFilter as JSON instead')
+    .option('--case-sensitive', 'make text filters exact-case instead of case-insensitive')
     .option('-f, --fields <names>', 'comma-separated columns to show (default: the table\'s default columns)')
     .option('-l, --limit <n>', 'rows per page (the view\'s page size; as --limit on table query)')
     .addOption(new Option('--page-size <n>', 'same as --limit').hideHelp())
     .option('--replace', 'update your view of that name instead of refusing')
-    .action(async (table: string, options: { name: string; where?: string[]; group?: string[]; or?: boolean; order?: string[]; o?: string[]; filterJson?: string; fields?: string; limit?: string; pageSize?: string; replace?: boolean }) => {
+    .action(async (table: string, options: { name: string; where?: string[]; group?: string[]; or?: boolean; order?: string[]; o?: string[]; filterJson?: string; caseSensitive?: boolean; fields?: string; limit?: string; pageSize?: string; replace?: boolean }) => {
       const c = ctx()
       options.order = orderFrom((text) => c.note(text), options)
       const { meta, processes, fetchImpl } = await context(c, table)
-      const filter = options.filterJson ? readJson(options.filterJson, '--filter-json') as QueryFilter
-        : buildFilter({ where: options.where, group: options.group, or: options.or, order: options.order, knownFields: [...Object.keys((meta.fields ?? {}) as Json), ...joinFieldNames(exposedJoins(meta))] })
+      const fieldsMap = (meta.fields ?? {}) as Record<string, FieldMeta>
+      let filter = options.filterJson ? readJson(options.filterJson, '--filter-json') as QueryFilter
+        : buildFilter({ where: options.where, group: options.group, or: options.or, order: options.order, caseSensitive: options.caseSensitive, knownFields: [...Object.keys(fieldsMap), ...joinFieldNames(exposedJoins(meta))] })
+      if (!options.filterJson) {
+        filter = filterDateTimesToUtc(filter, fieldsMap)
+        try {
+          const { filter: resolved, notes } = await resolveFilterLabels(c.server, fetchImpl, table, fieldsMap, filter)
+          for (const n of notes) c.note(`filter: ${n}`)
+          filter = resolved
+        } catch (error) {
+          if (error instanceof FilterLabelError) throw new UsageError(`--where: ${error.message}`)
+          throw error
+        }
+      }
       const columns = c.fields ?? (options.fields ? options.fields.split(',').map((f) => f.trim()).filter(Boolean) : defaultFields(meta))
       const unknown = columns.filter((f) => !resolveField(meta, exposedJoins(meta), f))
       if (unknown.length) throw new UsageError(`No field ${unknown.join(', ')} in ${table}`)
@@ -116,7 +129,8 @@ export function registerSavedView(program: Command, ctx: () => Context): void {
       const me = await currentUserId(c)
       const same = views.filter((v) => v.label.toLowerCase() === options.name.toLowerCase())
       if (same.length && !options.replace) throw new UsageError(`A view named "${options.name}" exists (id ${same.map((v) => v.id).join(', ')}); nothing was saved. --replace updates it.`)
-      const target = same.find((v) => !me || !v.userId || v.userId === me) ?? same[0]
+      const target = same.find((v) => !me || !v.userId || v.userId === me)
+      if (same.length && !target) throw new UsageError(`A view named "${options.name}" is shared by ${same[0]!.userId}; only the owner may replace it.`)
       const allColumns = Object.keys((meta.fields ?? {}) as Json).filter((n) => !((meta.fields as Record<string, Json>)[n]!.isHidden))
       const view = buildViewJson({ filter, columns, allColumns, rowsPerPage: positiveInt(options.limit ?? options.pageSize ?? '25', '--limit'), base: target?.view })
       const stored = await guard(() => storeSavedView(c.server, fetchImpl, processes, { table, label: options.name, view, ...(target ? { id: target.id } : {}) }))

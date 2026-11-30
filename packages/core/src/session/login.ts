@@ -15,7 +15,7 @@
  * QQQ_TOKEN overrides everything with a bearer token.
  */
 
-import { createSession, isExpiring, refreshTokens, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
+import { createSession, isExpiring, keepIdToken, refreshTokens, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
 import { upsertProfile, type ResolvedProfile } from './profiles.js'
 import type { SecretStore } from './keyring.js'
 
@@ -45,7 +45,7 @@ export class PasswordSignInError extends Error {}
  */
 export async function signInWithPasswordCookie(baseUrl: string, username: string, password: string, clientChannel: string, fetchImpl: typeof fetch = fetch): Promise<{ sessionId: string }> {
   const basic = Buffer.from(`${username}:${password}`, 'utf8').toString('base64')
-  const response = await fetchImpl(new URL('/qqq/v1/metaData', baseUrl), { headers: { Authorization: `Basic ${basic}`, 'X-QQQ-Client': clientChannel, accept: 'application/json' } })
+  const response = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/qqq/v1/metaData`, { headers: { Authorization: `Basic ${basic}`, 'X-QQQ-Client': clientChannel, accept: 'application/json' } })
   if (response.status === 401 || response.status === 403) {
     const body = await response.json().catch(() => ({})) as { message?: string; error?: string }
     throw new PasswordSignInError(body.message ?? body.error ?? 'Incorrect username or password.')
@@ -134,6 +134,13 @@ export interface LoginFetchOptions {
   fetch?: typeof fetch
 }
 
+const inFlightRefresh = new Map<string, Promise<TokenSet>>()
+
+function appendCookie(headers: Headers, cookie: string): void {
+  const existing = headers.get('Cookie')
+  headers.set('Cookie', existing ? `${existing}; ${cookie}` : cookie)
+}
+
 /** The credential to send now: a session cookie, a bearer token (refreshed when expiring), or nothing. */
 export async function currentCredential(options: LoginFetchOptions, force = false): Promise<{ cookie?: string; bearer?: string }> {
   const env = options.env ?? process.env
@@ -142,8 +149,17 @@ export async function currentCredential(options: LoginFetchOptions, force = fals
   if (!login) return {}
   if (login.kind === 'session') return { cookie: sessionCookieHeader(login) }
   if ((force || isExpiring(login.tokens)) && login.tokens.refreshToken) {
-    const tokens = await refreshTokens(login.config, login.tokens.refreshToken, options.fetch ?? fetch)
-    await writeLogin(options.store, options.target, { kind: 'oauth', config: login.config, tokens }, env)
+    const account = loginAccount(options.target)
+    let pending = inFlightRefresh.get(account)
+    if (!pending) {
+      pending = (async () => {
+        const refreshed = keepIdToken(await refreshTokens(login.config, login.tokens.refreshToken!, options.fetch ?? fetch), login.tokens)
+        await options.store.set(account, JSON.stringify({ kind: 'oauth', config: login.config, tokens: refreshed }))
+        return refreshed
+      })().finally(() => { inFlightRefresh.delete(account) })
+      inFlightRefresh.set(account, pending)
+    }
+    const tokens = await pending
     return { bearer: tokens.accessToken }
   }
   return { bearer: login.tokens.accessToken }
@@ -152,22 +168,23 @@ export async function currentCredential(options: LoginFetchOptions, force = fals
 /** A fetch that adds the profile's credential and the client channel; retries once after a refresh on 401. */
 export function loginFetch(options: LoginFetchOptions): typeof fetch {
   const base = options.fetch ?? fetch
-  const send = async (input: RequestInfo | URL, init: RequestInit | undefined, force: boolean): Promise<Response> => {
-    const request = new Request(input as RequestInfo, init)
+  const send = async (request: Request, force: boolean): Promise<Response> => {
     request.headers.set('X-QQQ-Client', options.clientChannel)
     const credential = await currentCredential(options, force)
-    if (credential.cookie) request.headers.set('Cookie', credential.cookie)
+    if (credential.cookie) appendCookie(request.headers, credential.cookie)
     else if (credential.bearer) request.headers.set('Authorization', `Bearer ${credential.bearer}`)
     return base(request)
   }
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const retryable = !init?.body || typeof init.body === 'string'
-    const response = await send(input, init, false)
-    if (response.status !== 401 || !retryable) return response
+    const retryable = init?.body !== undefined ? typeof init.body === 'string' : !(input instanceof Request && input.body !== null)
+    const request = new Request(input as RequestInfo, init)
+    const retryClone = retryable ? request.clone() : undefined
+    const response = await send(request, false)
+    if (response.status !== 401 || !retryClone) return response
     const login = await readLogin(options.store, options.target)
     if (!login || login.kind === 'session' || !login.tokens.refreshToken) return response
     try {
-      return await send(input, init, true)
+      return await send(retryClone, true)
     } catch {
       return response
     }

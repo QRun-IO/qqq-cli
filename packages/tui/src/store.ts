@@ -116,6 +116,8 @@ export class AppStore {
   refreshMetaOnConnect = false
   /** How to sign in again (profile switch, sign out); set by main. */
   signInDeps?: import('./screens/signin').SignInDeps
+  /** Monotonic counter bumped by F5 so ErrorBoundary can recover a crashed screen. */
+  errorRetry = 0
   /** Opens text in $EDITOR and returns the edited text (set by main; suspends the renderer). */
   editExternal: (text: string) => Promise<string> = async () => { throw new Error('no external editor in this session') }
   /** Copies text to the clipboard (set by main); returns how it was copied, or undefined when there is no clipboard. */
@@ -368,9 +370,10 @@ export class AppStore {
     this.lastInput = Date.now()
     // Ctrl+F / Ctrl+B page forward and back everywhere: no terminal or tmux intercepts them
     let key: Key = raw.ctrl && (raw.name === 'f' || raw.name === 'b') ? { name: raw.name === 'f' ? 'pagedown' : 'pageup', sequence: '' } : raw
-    // F-key fallbacks for terminals that take the F-keys: Esc then a digit (arrives as Alt+digit) or Ctrl+digit; 0 is F10
+    // F-key fallbacks for terminals that take the F-keys: Esc then a digit (arrives as Alt+digit) or Ctrl+digit; 0 is F10.
+    // Skip Ctrl+Alt+digit (Windows AltGr sends Ctrl+Alt for @, #, {, [, ], }, ~ on international keyboards).
     const digit = /^[0-9]$/.test(raw.name) ? raw.name : /^[0-9]$/.test(raw.sequence?.slice(-1) ?? '') && raw.meta ? raw.sequence.slice(-1) : undefined
-    if (digit !== undefined && (raw.meta || raw.ctrl)) key = { name: `f${digit === '0' ? 10 : digit}`, sequence: '' }
+    if (digit !== undefined && (raw.meta || raw.ctrl) && !(raw.ctrl && raw.meta)) key = { name: `f${digit === '0' ? 10 : digit}`, sequence: '' }
     // Shift+F1…F12 (any terminal's form, keys/fkeys.ts) are the Shift bank: shift+f1…shift+f12
     key = bankKey(key, this.fkeyProfile)
     try {
@@ -443,6 +446,7 @@ export class AppStore {
         if (this.showSidebar) this.focus = this.focus === 'sidebar' ? 'content' : 'sidebar'
         return
       case 'f5':
+        this.errorRetry++
         screen?.refresh?.()
         return
       case 'f3': case 'f4': case 'f6': case 'f7': case 'f8':
@@ -533,6 +537,7 @@ export class AppStore {
     this.shiftRowTimer = undefined
     this.clockTimer = undefined
     this.streamAbort?.abort()
+    setPresenceSource(undefined)
     this.printTracker.dispose()
     this.assistant?.dispose()
     for (const s of this.routes) s.dispose?.()
@@ -598,7 +603,8 @@ export class AppStore {
           let last = Date.now()
           const watchdog = setInterval(() => { if (Date.now() - last > heartbeat * 2) inner.abort() }, 5000)
           const inner = new AbortController()
-          abort.signal.addEventListener('abort', () => inner.abort())
+          const onAbort = () => inner.abort()
+          abort.signal.addEventListener('abort', onAbort, { once: true })
           try {
             for await (const message of openRealtimeStream({ baseUrl: target.server, clientChannel: TUI_CHANNEL, signal: inner.signal, headers: credential.cookie ? { Cookie: credential.cookie } : undefined, token: () => credential.bearer })) {
               last = Date.now()
@@ -614,6 +620,7 @@ export class AppStore {
             }
           } finally {
             clearInterval(watchdog)
+            abort.signal.removeEventListener('abort', onAbort)
           }
         } catch {
           // reconnect below
@@ -621,7 +628,11 @@ export class AppStore {
         if (abort.signal.aborted) return
         this.status.stream = 'reconnecting'
         this.bump()
-        await new Promise((r) => setTimeout(r, delay))
+        await new Promise<void>((resolve) => {
+          const onWaitAbort = () => { clearTimeout(timer); resolve() }
+          const timer = setTimeout(() => { abort.signal.removeEventListener('abort', onWaitAbort); resolve() }, delay)
+          abort.signal.addEventListener('abort', onWaitAbort, { once: true })
+        })
         delay = Math.min(30_000, delay * 2)
       }
     }

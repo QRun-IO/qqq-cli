@@ -357,7 +357,7 @@ export class FormEditor {
     const ed = this.editors.get(name)
     if (!ed) return false
     if (key.ctrl && key.name === 'e' && (f.type === 'TEXT' || f.type === 'HTML')) {
-      this.store.run(this.store.editExternal(ed.value), (text) => { ed.set(text.replace(/\n$/, '')); void this.commit(name) })
+      this.store.run(this.store.editExternal(ed.value), (text) => { ed.set(text.replace(/\r?\n$/, '')); void this.commit(name) })
       return true
     }
     if (ed instanceof DateEditor && handleDateFieldKey(this.store, ed, key, f.label, () => { delete this.session.errors[name]; void this.commit(name).then(() => this.store.bump()) })) return true
@@ -582,7 +582,8 @@ export class FormScreen implements Screen {
           const pk = record.values?.[meta.primaryKeyField]
           history.record(this.store, changeEvent(this.store, 'Created', this.tableName, pk === undefined || pk === null ? undefined : String(pk)))
           this.store.flash(`created ${meta.label} ${String(pk ?? '')}`)
-          replaceWithRecord(this.store, this.tableName, String(pk))
+          if (pk === undefined || pk === null || pk === '') this.store.back()
+          else replaceWithRecord(this.store, this.tableName, String(pk))
         }
       } catch (e) {
         editor.absorbServerError(e)

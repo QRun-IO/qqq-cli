@@ -56,9 +56,9 @@ export class CompletionPopup {
       case 'escape': return 'close'
       case 'return': case 'tab': return n ? 'insert' : 'close'
       case 'up': this.cursor = Math.max(0, this.cursor - 1); return true
-      case 'down': this.cursor = Math.min(n - 1, this.cursor + 1); return true
+      case 'down': this.cursor = Math.min(Math.max(0, n - 1), this.cursor + 1); return true
       case 'pageup': this.cursor = Math.max(0, this.cursor - rows); return true
-      case 'pagedown': this.cursor = Math.min(n - 1, this.cursor + rows); return true
+      case 'pagedown': this.cursor = Math.min(Math.max(0, n - 1), this.cursor + rows); return true
       default: return false
     }
   }

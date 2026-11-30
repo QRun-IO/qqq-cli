@@ -19,9 +19,18 @@ test('server file names keep only their final component', () => {
 })
 
 test('empty, dot, dot-dot and control-character names are refused', () => {
-  for (const bad of ['', '   ', '.', '..', 'a/..', 'dir/', 'evil\u0007.txt', 'line\nbreak', null, undefined]) {
+  for (const bad of ['', '   ', '.', '..', 'a/..', 'dir/', 'evil\u0007.txt', 'line\nbreak', '...', null, undefined]) {
     assert.throws(() => safeFileName(bad), UnsafeFileNameError, String(bad))
   }
+})
+
+test('Windows-illegal characters, trailing dots/spaces and reserved device names are sanitised', () => {
+  assert.equal(safeFileName('a:b?c*d<e>f|g"h.txt'), 'a_b_c_d_e_f_g_h.txt')
+  assert.equal(safeFileName('report.csv.  '), 'report.csv')
+  assert.equal(safeFileName('CON'), '_CON')
+  assert.equal(safeFileName('nul.csv'), '_nul.csv')
+  assert.equal(safeFileName('COM1.pdf'), '_COM1.pdf')
+  assert.equal(safeFileName('lpt9'), '_lpt9')
 })
 
 const NOW = new Date(2026, 10, 1, 10, 23, 16)

@@ -74,8 +74,11 @@ export function activityDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(stateDir(env), 'activity')
 }
 
+const WINDOWS_RESERVED_PROFILE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+
 function safeName(profile: string): string {
-  return (profile || NO_PROFILE).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_')
+  const cleaned = (profile || NO_PROFILE).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_').replace(/[. ]+$/, '') || NO_PROFILE
+  return WINDOWS_RESERVED_PROFILE.test(cleaned) ? `_${cleaned}` : cleaned
 }
 
 /** The log file of a profile. */
@@ -261,19 +264,20 @@ export function redactArgv(argv: readonly string[]): string[] {
       if (flag.value !== undefined) out.push(`${flag.name}=${REDACTED}`)
       else {
         out.push(arg)
-        if (i + 1 < argv.length && !parseFlag(argv[i + 1]!)) {
+        if (i + 1 < argv.length && !/^--[A-Za-z]/.test(argv[i + 1]!)) {
           out.push(REDACTED)
           i++
         }
       }
       continue
     }
-    out.push(flag ? arg : redactArg(arg))
+    if (flag) out.push(flag.value !== undefined ? `${flag.name}=${redactArg(flag.value)}` : arg)
+    else out.push(redactArg(arg))
   }
   return out
 }
 
-/** Splits a command line as a shell would (quotes and backslashes; no expansion). */
+/** Splits a command line as a shell would (quotes and backslashes; no expansion; Windows paths preserved). */
 export function splitCommandLine(line: string): string[] {
   const out: string[] = []
   let current = ''
@@ -281,15 +285,17 @@ export function splitCommandLine(line: string): string[] {
   let has = false
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!
+    const next = line[i + 1]
     if (quote) {
       if (ch === quote) quote = null
-      else if (ch === '\\' && quote === '"' && i + 1 < line.length) current += line[++i]
+      else if (ch === '\\' && quote === '"' && (next === '"' || next === '\\' || next === '$' || next === '`')) { current += next; i++ }
       else current += ch
     } else if (ch === '"' || ch === "'") {
       quote = ch
       has = true
-    } else if (ch === '\\' && i + 1 < line.length) {
-      current += line[++i]
+    } else if (ch === '\\' && next !== undefined && (next === '"' || next === "'" || next === '\\' || /\s/.test(next))) {
+      current += next
+      i++
       has = true
     } else if (/\s/.test(ch)) {
       if (has || current) out.push(current)
