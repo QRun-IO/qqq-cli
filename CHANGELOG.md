@@ -5,19 +5,17 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
-### Changed
+## [1.1.0] - 2026-11-29
 
-- TypeScript 5.8.3 to 6.0.3 and `@types/node` 22.15.3 to 26.6.6 across the workspace, `packages/tui` and `packages/tui-spike`. TypeScript 6 no longer loads every `@types/*` package implicitly, so `tsconfig.base.json` now lists `"types": ["node"]`; `@types/node` 26 no longer accepts an `undefined` assertion message, so one conformance test passes a real fallback message. TypeScript 7 is not adopted yet: `openapi-typescript` 7.13.0 (the client generator, peer `typescript ^5.x`) calls the TypeScript JS API (`ts.factory`), which the native 7 compiler does not provide. No behaviour change.
+First production release after `1.0.0`, superseding release candidates `1.0.1-rc.1` through `1.0.1-rc.4`
+and adding a full Windows compatibility and CLI/TUI stability pass. Packages: `@qrun-io/qqq-cli` 1.1.0,
+`@qrun-io/qqq-core` 1.1.0, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1
+(dist-tag `latest`) on the QRun-IO Gitea npm registry, with all five platform binaries and `SHA256SUMS`
+on the Gitea release, plus Homebrew tap and Scoop bucket updates.
 
-### Fixed
-
-- **Windows: the DPAPI keyring passes secrets to PowerShell over stdin**, not on the command line, so a token never appears in the process list or in the Windows event log, and JSON, shell syntax, Unicode and leading or trailing whitespace round-trip unchanged. Secrets are decoded with UTF-8 on both sides, the decrypted BSTR is zeroed after reading, and a PowerShell failure reports "Windows credential protection failed" instead of the subprocess arguments. Carried locally by GG Forge since cli-v1.0.0.
-- **Windows: `qqq login --browser` opens the whole authorization URL.** The opener was `cmd /c start`, which splits the URL at every `&`, so the browser received only the part before the first query parameter (`client_id`, `state` and `redirect_uri` were lost) and the loopback redirect never came. The URL now goes to PowerShell in the environment variable `QQQ_BROWSER_URL` (`Start-Process -FilePath $env:QQQ_BROWSER_URL`, a fixed encoded command, hidden window; `QQQ_POWERSHELL` picks the shell). Carried locally by GG Forge since cli-v1.0.0.
-- **`qqq ui`: Tags (t) asks the server first.** The record screen reads the record's collaboration features (`getRecordFeatures`) before opening the tag editor and says "Tags are not enabled for this table." or "Your role cannot tag this record." instead of opening an editor whose save the server would refuse. Carried locally by GG Forge since cli-v1.0.0.
-- The screen saver's Online tile said "nobody around" with two terminals signed in. It now counts signed-in sessions first (the session store's table: sessions active in the last 10 minutes and their users, your own included, "2 sessions · 1 user (you ×2)"), else you plus the people in collaboration presence; it never says nobody is around while you are signed in. The saver also keeps its presence lease on the screen under it (the extension has no idle state), so other clients see you still viewing it instead of gone. A server that stores no sessions and merges presence per user (mock auth) shows both terminals as "1 online · you".
-- Query in the screen saver looked like a different dog. All sizes are now generated from the drawing on https://www.qrun.io/query/ (`scripts/gen-query-art.mjs`) in its indigo, with a new medium size (25×13 cells, used where there is room) between the large (42×22) and the small (17×9).
 ### Added
 
+- **Zero-config sign-in for OAUTH2 and AUTH_0 servers (Server-Mediated Terminal Login)** (from `1.0.1-rc.4`): when the server advertises `terminalLogin` in `GET /qqq/v1/version`, `qqq login` and the `qqq ui` sign-in screen run PKCE S256 terminal login without requiring `nativeClientId`, working identically locally and over SSH.
 - **F12 shows and hides the Assistant panel** on every screen (Ctrl+G, `:ask` and a click on `12Ask` do
   the same). Hiding keeps the conversation, its context and the draft; Esc hides too (with a draft,
   nothing is asked). The F-key bar has `11` (reserved, blank) and `12Ask` from 120 columns (dimmed
@@ -40,7 +38,6 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
   Terminal), the kitty keyboard protocol, the legacy `ESC [25~`…`ESC [34~` numbering (VT220, rxvt and
   the Linux console, macOS Terminal.app; `QQQ_FKEYS` overrides the detection) and rxvt's `$ ^ @`
   suffixes. Ctrl+F-keys are decoded too (no bindings yet).
-
 - **Save as PDF…** is the first entry of the UI's printer picker (record `p`, grid Ctrl+P, `:print`; `:print pdf`
   saves straight away): the server renders the same record sheet, table list or page (printing
   `printingRenderToPdf`) and the PDF is saved the way downloads and exports are — the save dialog or, with
@@ -70,11 +67,27 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ### Changed
 
+- **Releases move to Gitea** (from `1.0.1-rc.1`): `v<CLI version>` tags build all five platform binaries, publish npm packages to `https://git.kof22.com/api/packages/QRun-IO/npm/`, and open Homebrew tap and Scoop bucket PRs on final versions.
+- **Non-editable fields (`isEditable: false`) and table write capability checks** (from `1.0.1-rc.2` / `1.0.1-rc.3`): updates and writes to tables lacking insert/update/delete capabilities are refused cleanly before sending, while creating records with non-editable values (such as parent links) remains allowed.
+- **`qqq login` on TABLE_BASED servers** uses `POST /qqq/v1/manageSession` with HTTP Basic and falls back to legacy cookie sign-in on 404/405 (from `1.0.1-rc.4`).
 - With several profiles and none named, `qqq ui` asks which to connect to instead of using the default
   profile (`--profile` or `QQQ_PROFILE` keeps the old behaviour).
+- TypeScript 5.8.3 to 6.0.3 and `@types/node` 22.15.3 to 26.6.6 across the workspace, `packages/tui` and `packages/tui-spike`. TypeScript 6 no longer loads every `@types/*` package implicitly, so `tsconfig.base.json` now lists `"types": ["node"]`; `@types/node` 26 no longer accepts an `undefined` assertion message, so one conformance test passes a real fallback message. TypeScript 7 is not adopted yet: `openapi-typescript` 7.13.0 (the client generator, peer `typescript ^5.x`) calls the TypeScript JS API (`ts.factory`), which the native 7 compiler does not provide. No behaviour change.
 
 ### Fixed
 
+- **Windows terminal, credential, path, clipboard, editor, and completion compatibility:**
+  - `qqq doctor` and `qqq ui` recognize modern Windows ConPTY terminals (Windows Terminal, WezTerm, kitty, Ghostty, Alacritty, VS Code, ConEmu, Git Bash) as UTF-8 and truecolor without POSIX `LANG`/`COLORTERM`, and give Windows-specific guidance for legacy Windows Console.
+  - Windows DPAPI keyring passes secrets over PowerShell stdin without touching `[Console]::InputEncoding`/`OutputEncoding` (preventing headless PowerShell 5.1 crashes), resolves PowerShell safely with `PSModulePath` stripped and `windowsHide: true`, supports empty secrets, and uses atomic file writes with `EPERM`/`EBUSY` retries.
+  - File downloads, folder creation, and activity logs sanitize Windows-illegal characters, trailing dots/spaces, and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`). The TUI file picker adds drive switching (`.. (drives)`), handles `~\` and bare drives (`C:`), and fixes `basename()` on drive-rooted paths.
+  - Windows clipboard copy uses PowerShell `Set-Clipboard` over UTF-8 stdin (falling back to `clip` and OSC 52) so Unicode is preserved; external editor launches safely via `cmd.exe /d /s /c` with `%QQQ_EDIT_FILE%` (defaulting to `notepad`) and preserves line endings; `openInBrowser` uses `QQQ_BROWSER_URL`, strips `PSModulePath`, and allows only `http:`/`https:` URLs; `SIGBREAK` and AltGr (`Ctrl+Alt+digit`) keyboard input are handled cleanly.
+  - PowerShell tab completion binds both `qqq` and `qqq.exe`, uses `__QQQ_EMPTY__` so PowerShell 5.1 preserves trailing empty args, respects cursor position, and quotes results safely; release CI now runs `packages/tui` tests and `tsc` on Windows as well.
+- **Core, client, CLI, and TUI stability fixes:**
+  - Preserved existing `Cookie` headers and `baseUrl` subpaths in auth/realtime requests, deduplicated concurrent OAuth refreshes, added one-shot 401 refresh-and-retry in CLI fetch, and made `deviceSignIn` sleep abort-aware.
+  - Rejected impossible calendar dates (e.g. `2026-02-31`), masked `SECRET` fields, fixed split `\r\n` SSE chunks, guarded `wrapPlain` infinite loops, fixed final process steps with inputs and bulk submit `doFullValidation: 'false'`, stripped UTF-8 BOM in CSV bulk loads, hardened history redaction, and added `--query` support across `saved-report show|pivot`, `script show`, `apps show --widgets`, and `home`.
+  - Fixed `ErrorBoundary` F5 recovery, realtime/presence/assistant cleanup on `dispose`/`reconnect`/`signOut`, `c` to copy sign-in URL, Assistant wheel scrolling, Home `v` view-settings shortcut, SQL Runner raw EXPLAIN scrolling, empty-list `-1` cursor underflows, anchored date-picker clamping, and `Tags (t)` permission pre-checks.
+- The screen saver's Online tile said "nobody around" with two terminals signed in. It now counts signed-in sessions first (the session store's table: sessions active in the last 10 minutes and their users, your own included, "2 sessions · 1 user (you ×2)"), else you plus the people in collaboration presence; it never says nobody is around while you are signed in. The saver also keeps its presence lease on the screen under it (the extension has no idle state), so other clients see you still viewing it instead of gone. A server that stores no sessions and merges presence per user (mock auth) shows both terminals as "1 online · you".
+- Query in the screen saver looked like a different dog. All sizes are now generated from the drawing on https://www.qrun.io/query/ (`scripts/gen-query-art.mjs`) in its indigo, with a new medium size (25×13 cells, used where there is room) between the large (42×22) and the small (17×9).
 - **The assistant's answers render** instead of showing raw markdown, in the TUI panel and in
   `qqq assistant ask`: HTML entities decoded (`healthy&#58;` was shown as is), headings, wrapped
   paragraphs, lists, bold and code, and pipe tables laid out as a grid (CLI: sub-tables) instead of `| --- |`
