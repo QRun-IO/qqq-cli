@@ -109,10 +109,10 @@ export async function getMetaData(server: string, fetchImpl: typeof fetch, optio
   let version: string | undefined
   try {
     const v = (await callOperation(server, 'getVersion', {}, fetchImpl)).data as ServerVersion
-    writeCachedVersion(server, v, options)
+    try { writeCachedVersion(server, v, options) } catch { /* best-effort cache write */ }
     version = v.apiVersion
     const metaData = (await callOperation(server, 'getMetaData', {}, fetchImpl)).data as MetaDataDocument
-    writeCachedMetaData(server, metaData, version, options)
+    try { writeCachedMetaData(server, metaData, version, options) } catch { /* best-effort cache write */ }
     return metaData
   } catch (error) {
     if (cached) return cached.metaData
@@ -156,7 +156,7 @@ export async function getTableMetaData<T = unknown>(server: string, table: strin
   if (options.offline && !cached) throw new Error(`No cached metadata for table "${table}"; run any qqq command once to fill the cache.`)
   try {
     const metaData = (await callOperation(server, 'getTableMetaData', { path: { tableName: table } }, fetchImpl)).data as T
-    writeCachedTableMeta(server, table, metaData, options)
+    try { writeCachedTableMeta(server, table, metaData, options) } catch { /* best-effort cache write */ }
     return metaData
   } catch (error) {
     if (cached) return cached.metaData
@@ -202,7 +202,7 @@ export async function getServerVersion(server: string, fetchImpl: typeof fetch, 
   if (options.offline && !cached) throw new Error('No cached version for this server; run any qqq command once to fill the cache.')
   try {
     const version = (await callOperation(server, 'getVersion', {}, fetchImpl)).data as ServerVersion
-    writeCachedVersion(server, version, options)
+    try { writeCachedVersion(server, version, options) } catch { /* best-effort cache write */ }
     return version
   } catch (error) {
     if (cached) return cached.version
