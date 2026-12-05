@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addRecent, readConfig, upsertProfile } from '@qrun-io/qqq-core'
 import { AREAS, GROUP_LIMIT, type MenuOverlay, areaRows, groupOf, groupRows, searchRows, sectionRows } from '../src/overlays/menu'
-import { ServersOverlay } from '../src/overlays/servers'
+import { ServersOverlay, serverColumns, serversDialogMetrics, serversDialogWidth } from '../src/overlays/servers'
 import { ServersModel, ago, inputProblem, statusText } from '../src/servers'
 import type { MenuEntry } from '../src/types'
 import { isolate, memorySecrets, press, startTui, waitFor, type Harness } from './helpers'
@@ -352,4 +352,43 @@ test('Go to reaches the apps and the recent records as groups: the first five, t
   await press(h, () => h!.setup.mockInput.pressKey(KeyCodes.F9))
   f = await press(h, () => h!.setup.mockInput.typeText('recent'))
   expect(f).toContain('Person 1')
+})
+
+test('ServersOverlay column layout: explicit gutters prevent collisions and full hostnames stay untruncated on wide terminals', async () => {
+  freshConfig()
+  const now = Date.now()
+  const day = 86_400_000
+  upsertProfile('admin.kof22.com', { server: 'https://admin.kof22.com', short: 'akc', user: 'james@kof22.com', lastUsedAt: new Date(now - 4 * day).toISOString() })
+  upsertProfile('admin.makers4.com', { server: 'https://admin.makers4.com', short: 'amc', user: 'james@kof22.com', lastUsedAt: new Date(now - 2 * day).toISOString() })
+
+  const model = new ServersModel()
+  const statuses = ['UI API 1.11.0', 'UI API 1.11.0', 'UI API 1.8.0']
+  const lasts = ['4 days ago', '2 days ago', '']
+  const w = serversDialogWidth(160, model.rows, statuses, lasts)
+  expect(w).toBeGreaterThanOrEqual(98)
+  expect(w).toBeLessThanOrEqual(116)
+  const cols = serverColumns(w - 2, model.rows, statuses, lasts)
+  expect(cols.gap).toBe(2)
+  expect(cols.nameW).toBeGreaterThanOrEqual('admin.makers4.com'.length)
+  expect(cols.serverW).toBeGreaterThanOrEqual('https://admin.makers4.com'.length)
+  expect(cols.statusW).toBeGreaterThanOrEqual('UI API 1.11.0'.length)
+  expect(cols.showLast).toBe(true)
+
+  // Vertical density: spacious on tall terminals, compact on 80x24, and never demotes large Query on borderline heights
+  expect(serversDialogMetrics(2, 55, true).density).toBe('spacious')
+  expect(serversDialogMetrics(2, 40, true).density).toBe('spacious')
+  expect(serversDialogMetrics(2, 44, true).density).toBe('compact')
+  expect(serversDialogMetrics(2, 24, true).density).toBe('compact')
+
+  // Render on a wide screen and verify no columns collide (Status vs Last used, Name vs Short)
+  h = await startTui(140, 44)
+  await press(h, () => h!.setup.mockInput.pressKey('o', { ctrl: true }))
+  const f = await waitFor(h, (x) => x.includes('admin.makers4.com') && x.includes('UI API 1.8.0'))
+  expect(f).toContain('admin.makers4.com  amc')
+  expect(f).toContain('admin.kof22.com    akc')
+  expect(f).toMatch(/UI API 1\.8\.0\s{2,}(4 days ago|2 days ago)/)
+  expect(f).not.toMatch(/UI API 1\.\d+\.\d+\d+ days ago/)
+  expect(f).toContain('Filter')
+  expect(f).toContain('3 servers')
+  for (const l of f.split('\n')) expect(l.length).toBeLessThanOrEqual(140)
 })

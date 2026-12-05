@@ -19,7 +19,7 @@ import { probeServer, readConfig } from '@qrun-io/qqq-core'
 import { PICK_HINT, splashWait, type BootPlan } from '../boot-plan'
 import type { Key } from '../keys'
 import { charOf } from '../keys'
-import { ProfileFormOverlay, ServersOverlay } from '../overlays/servers'
+import { ProfileFormOverlay, ServersOverlay, serversDialogMetrics } from '../overlays/servers'
 import { blockText, blockWidth } from '../saver/font'
 import { queryFrame, querySize } from '../saver/query-art'
 import { ServersModel } from '../servers'
@@ -253,9 +253,9 @@ export class SplashScreen implements Screen {
     this.store.open(overlay)
   }
 
-  /** The picker's rows: two per profile and six of frame, filter, header and hints (the Servers dialog's own sum). */
-  private pickerHeight(): number {
-    return Math.max(10, Math.min(30, (this.pickerModel?.rows.length ?? 2) * 2 + 6))
+  /** The picker's height for the current terminal height (stays in lockstep with ServersOverlay). */
+  private pickerHeight(screenHeight: number): number {
+    return serversDialogMetrics(this.pickerModel?.rows.length ?? 2, screenHeight, true).height
   }
 
   /**
@@ -263,7 +263,7 @@ export class SplashScreen implements Screen {
    * picker near the top, over the header.
    */
   pickerPlace(screenHeight: number): { headerTop: number; pickerTop: number } {
-    const pickerHeight = this.pickerHeight()
+    const pickerHeight = this.pickerHeight(screenHeight)
     const header = splashLayout(this.store.width, screenHeight, { ...this.layoutInput('top'), reserve: pickerHeight + 1, headerTop: 0 }).length
     const total = header + 1 + pickerHeight
     if (total > screenHeight - 1) return { headerTop: 1, pickerTop: 1 }
@@ -275,7 +275,7 @@ export class SplashScreen implements Screen {
   inputFor(height: number, now = Date.now()): SplashLayoutInput {
     if (!(this.phase === 'picking' && this.store.overlays.length)) return this.layoutInput('center', now)
     const place = this.pickerPlace(height)
-    return { ...this.layoutInput('top', now), reserve: this.pickerHeight() + 1, headerTop: place.headerTop }
+    return { ...this.layoutInput('top', now), reserve: this.pickerHeight(height) + 1, headerTop: place.headerTop }
   }
 
   /** The add form (no profile yet, or `n`); a saved profile is connected to at once. */

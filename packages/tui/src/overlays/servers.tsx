@@ -18,7 +18,7 @@ import { ServersModel, ago, statusText, type ProfileInput, type ServerRow } from
 import type { AppStore } from '../store'
 import { glyphs, theme } from '../theme'
 import type { Overlay } from '../types'
-import { errorText, fitKeyLine, pad, type KeyToken } from '../util/text'
+import { errorText, cellWidth, fitKeyLine, pad, padLeft, trunc, type KeyToken } from '../util/text'
 import { ConfirmOverlay, EditorLine, overlayId } from './basic'
 import { Frame, Line } from './frame'
 import { tokenAt } from '../mouse/hit'
@@ -28,6 +28,97 @@ import { Zone } from '../mouse/zone'
 /** Key hints in one line of `width` cells, dropping whole tokens with the highest `drop` first (util/text fitKeyLine). */
 function hint(tokens: KeyToken[], width: number): string {
   return fitKeyLine(tokens, width, 1)[0] ?? ''
+}
+
+export type ServersDensity = 'spacious' | 'compact'
+
+/**
+ * Picks vertical density and total frame height for the Servers dialog / splash connect picker.
+ * Keeps the spacious rules and inter-row breathing room whenever it fits without demoting the
+ * large Query splash header (31 rows) or crowding an 80×24 terminal.
+ */
+export function serversDialogMetrics(rowCount: number, screenHeight: number, forSplash = false): { density: ServersDensity; height: number; chrome: number; rowGap: number } {
+  const count = Math.max(1, rowCount)
+  const compactChrome = 6
+  const spaciousChrome = 9
+  const compactH = Math.max(10, Math.min(30, count * 2 + compactChrome))
+  const spaciousH = Math.max(13, Math.min(30, count * 2 + Math.max(0, count - 1) + spaciousChrome))
+  const largeHeader = 31
+  const canKeepLargeWithCompact = forSplash && screenHeight > largeHeader + compactH + 1
+  const spaciousDemotesLarge = canKeepLargeWithCompact && screenHeight <= largeHeader + spaciousH + 1
+  const spacious = screenHeight >= (forSplash ? 28 : 26) && !spaciousDemotesLarge
+  const density: ServersDensity = spacious ? 'spacious' : 'compact'
+  const chrome = spacious ? spaciousChrome : compactChrome
+  const rowGap = spacious ? 1 : 0
+  const height = forSplash ? (spacious ? spaciousH : compactH) : Math.max(10, Math.min(screenHeight - 2, 30))
+  return { density, height, chrome, rowGap }
+}
+
+export interface ServerColumnWidths {
+  prefixW: number
+  padRight: number
+  gap: number
+  nameW: number
+  shortW: number
+  serverW: number
+  statusW: number
+  lastW: number
+  showLast: boolean
+  stripScheme: boolean
+}
+
+/**
+ * Allocates tabular column widths inside `inner` cells with an explicit gutter (`gap >= 2` on
+ * normal terminals) so adjacent columns never collide, and scales `Name` and `Server` from the
+ * actual rows instead of hard-capping `Name` at 16 while leaving empty space on the right.
+ */
+export function serverColumns(inner: number, rows: ServerRow[], statuses: string[], lastUseds: string[]): ServerColumnWidths {
+  const prefixW = inner >= 68 ? 6 : 5
+  const padRight = 1
+  const usable = Math.max(20, inner - prefixW - padRight)
+  const gap = usable >= 62 ? 2 : 1
+  const showLast = usable >= 58
+
+  const shortW = Math.min(6, Math.max(5, ...rows.map((r) => cellWidth(r.short))))
+  const maxStatus = Math.max(6, ...statuses.map(cellWidth))
+  const statusW = usable >= 68 ? Math.min(18, Math.max(13, maxStatus)) : Math.min(14, Math.max(11, maxStatus))
+  const lastW = showLast ? Math.min(12, Math.max(9, ...lastUseds.map(cellWidth))) : 0
+
+  const cols = showLast ? 5 : 4
+  const fixed = shortW + statusW + lastW + gap * (cols - 1)
+  const flex = Math.max(14, usable - fixed)
+
+  const wantName = Math.max(4, ...rows.map((r) => cellWidth(r.name)))
+  const wantServerFull = Math.max(6, ...rows.map((r) => cellWidth(r.server)))
+
+  let nameW: number
+  let serverW: number
+  if (wantName + wantServerFull <= flex) {
+    // Both fit without truncation: give Name a tiny cushion (up to 28) and let Server take the rest so Status/Last stay right-anchored.
+    nameW = Math.min(Math.max(wantName, 10), 28, Math.max(10, flex - wantServerFull))
+    serverW = Math.max(6, flex - nameW)
+  } else {
+    const maxName = Math.min(28, Math.max(10, Math.floor(flex * 0.4)))
+    nameW = Math.max(8, Math.min(wantName, maxName))
+    serverW = Math.max(6, flex - nameW)
+  }
+
+  const stripScheme = serverW < wantServerFull && serverW < 30
+  return { prefixW, padRight, gap, nameW, shortW, serverW, statusW, lastW, showLast, stripScheme }
+}
+
+/** Chooses a balanced dialog width: wide enough for full names, URLs and key hints without leaving cavernous empty space. */
+export function serversDialogWidth(sw: number, rows: ServerRow[], statuses: string[], lastUseds: string[]): number {
+  const maxAllowed = sw >= 96 ? Math.min(sw - 4, 116) : Math.max(30, sw - 2)
+  if (maxAllowed <= 98) return maxAllowed
+  const wantName = Math.min(28, Math.max(12, ...rows.map((r) => cellWidth(r.name))))
+  const wantShort = Math.min(6, Math.max(5, ...rows.map((r) => cellWidth(r.short))))
+  const wantServer = Math.min(44, Math.max(24, ...rows.map((r) => cellWidth(r.server))))
+  const wantStatus = Math.min(18, Math.max(13, ...statuses.map(cellWidth)))
+  const wantLast = Math.min(12, Math.max(10, ...lastUseds.map(cellWidth)))
+  // 2 borders + 6 prefix + 8 gutters + 1 right pad + 4 extra breathing room for server column
+  const ideal = 2 + 6 + wantName + wantShort + wantServer + wantStatus + wantLast + 8 + 1 + 4
+  return Math.min(maxAllowed, Math.max(98, ideal))
 }
 
 /** Command keys while the filter is empty; any other character starts the filter (/ starts it too). */
@@ -167,54 +258,142 @@ export class ServersOverlay implements Overlay {
   render(sw: number, sh: number) {
     const t = theme()
     const g = glyphs()
-    const width = Math.max(30, Math.min(sw - 2, 120))
+    const allStatuses = this.model.rows.map((r) => statusText(this.model.probes.get(r.server)))
+    const allLasts = this.model.rows.map((r) => ago(r.lastUsedAt))
+    const width = serversDialogWidth(sw, this.model.rows, allStatuses, allLasts)
     const top = this.options.top ? this.options.top(sh) : 1
-    // under the splash header: as tall as the profiles need, else up to the screen's foot
-    const height = this.options.top ? Math.max(10, Math.min(sh - top - 1, 30, this.model.rows.length * 2 + 6)) : Math.max(10, Math.min(sh - 2, 30))
+    const metrics = serversDialogMetrics(this.model.rows.length, sh, Boolean(this.options.top))
+    const height = this.options.top ? Math.max(10, Math.min(sh - top - 1, metrics.height)) : metrics.height
+    const spacious = metrics.density === 'spacious' && height >= 12
+    const chrome = spacious ? 9 : 6
+    const rowGap = spacious ? 1 : 0
     const inner = width - 2
     const list = this.list()
     if (this.index >= list.length) this.index = Math.max(0, list.length - 1)
-    // name, short, server, status, last used; the rest of the line is room for the server
-    const nameW = Math.min(16, Math.max(8, ...this.model.rows.map((r) => r.name.length + 1)))
-    const shortW = 7
-    const statusW = 13
-    const lastW = inner >= 90 ? 12 : 10
-    const serverW = Math.min(40, Math.max(10, inner - 4 - nameW - shortW - statusW - lastW))
-    const lineOne = (r: ServerRow) => `${pad(r.name, nameW)}${pad(r.short, shortW)}${pad(r.server.replace(/^https?:\/\//, (m) => (serverW < 30 ? '' : m)), serverW)}${pad(statusText(this.model.probes.get(r.server)), statusW)}${pad(ago(r.lastUsedAt), lastW)}`
-    const listHeight = Math.max(2, height - 2 - 4)
-    const perRow = 2
-    const visibleRows = Math.max(1, Math.floor(listHeight / perRow))
+
+    const cols = serverColumns(inner, this.model.rows, allStatuses, allLasts)
+    const sep = ' '.repeat(cols.gap)
+    const rightPad = ' '.repeat(cols.padRight)
+    const serverDisplay = (url: string) => (cols.stripScheme ? url.replace(/^https?:\/\//, '') : url)
+    const statusColor = (server: string) => {
+      const p = this.model.probes.get(server)
+      if (!p || p.state === 'probing') return t.dim
+      return p.state === 'ok' ? t.ok : t.err
+    }
+
+    const listHeight = Math.max(2, height - chrome)
+    const visibleRows = Math.max(1, Math.floor((listHeight + rowGap) / (2 + rowGap)))
     if (this.index < this.scroll) this.scroll = this.index
     if (this.index >= this.scroll + visibleRows) this.scroll = this.index - visibleRows + 1
+
     const lines: React.ReactNode[] = []
-    list.slice(this.scroll, this.scroll + visibleRows).forEach((r, k) => {
+    const slice = list.slice(this.scroll, this.scroll + visibleRows)
+    slice.forEach((r, k) => {
       const i = this.scroll + k
       const sel = i === this.index
-      const mark = `${sel ? g.pointer : ' '}${r.isDefault ? '*' : ' '}${r.isCurrent ? g.mark : ' '} `
-      const second = [r.user || (r.signIn ? '' : 'not signed in'), this.model.authText(r), r.description].filter(Boolean).join(' · ')
+      const pointer = sel ? g.pointer : ' '
+      const defMark = r.isDefault ? '*' : ' '
+      const curMark = r.isCurrent ? g.mark : ' '
       const probe = this.model.probes.get(r.server)
-      const fg = sel ? t.selFg : probe?.state === 'down' ? t.dim : t.fg
+      const down = probe?.state === 'down'
+      const nameStr = pad(r.name, cols.nameW)
+      const shortStr = pad(r.short, cols.shortW)
+      const serverStr = pad(serverDisplay(r.server), cols.serverW)
+      const statusStr = pad(statusText(probe), cols.statusW)
+      const lastStr = cols.showLast ? padLeft(ago(r.lastUsedAt), cols.lastW) : ''
+      const second = [r.user || (r.signIn ? '' : 'not signed in'), this.model.authText(r), r.description].filter(Boolean).join(' · ')
+      const indent = ' '.repeat(cols.prefixW)
+      const secondLine = indent + pad(second, Math.max(1, inner - cols.prefixW - cols.padRight)) + rightPad
+      const bg = sel ? t.selBg : undefined
       // the mouse: either line of a profile selects it, a double-click switches to it (Enter)
       const mouse = pickRow(() => { this.index = i }, () => this.onKey({ name: 'return', sequence: '' }))
-      lines.push(<Zone key={`${r.name}1`} {...mouse}><box flexShrink={0} height={1}><Line text={mark + lineOne(r)} width={inner} fg={fg} bg={sel ? t.selBg : undefined} bold={r.isCurrent} /></box></Zone>)
-      lines.push(<Zone key={`${r.name}2`} {...mouse}><box flexShrink={0} height={1}><Line text={`     ${second}`} width={inner} fg={sel ? t.selFg : t.dim} bg={sel ? t.selBg : undefined} /></box></Zone>)
+      const markerPart = cols.prefixW === 6 ? (
+        <>
+          <span fg={sel ? t.selFg : t.acc2} bg={bg}>{` ${pointer} `}</span>
+          <span fg={sel ? t.selFg : t.acc2} bg={bg}>{defMark}</span>
+          <span fg={sel ? t.selFg : t.ok} bg={bg}>{`${curMark} `}</span>
+        </>
+      ) : (
+        <>
+          <span fg={sel ? t.selFg : t.acc2} bg={bg}>{` ${pointer}`}</span>
+          <span fg={sel ? t.selFg : t.acc2} bg={bg}>{defMark}</span>
+          <span fg={sel ? t.selFg : t.ok} bg={bg}>{`${curMark} `}</span>
+        </>
+      )
+      lines.push(
+        <Zone key={`${r.name}1`} {...mouse}>
+          <box flexShrink={0} height={1}>
+            <text flexShrink={0} wrapMode="none" bg={bg}>
+              {markerPart}
+              <span fg={sel ? t.selFg : down ? t.dim : t.fg} bg={bg}><strong>{nameStr}</strong></span>
+              <span fg={sel ? t.selFg : t.dim} bg={bg}>{sep}</span>
+              <span fg={sel ? t.selFg : down ? t.dim : t.acc2} bg={bg}>{shortStr}</span>
+              <span fg={sel ? t.selFg : t.dim} bg={bg}>{sep}</span>
+              <span fg={sel ? t.selFg : down ? t.dim : t.fg} bg={bg}>{serverStr}</span>
+              <span fg={sel ? t.selFg : t.dim} bg={bg}>{sep}</span>
+              <span fg={sel ? t.selFg : statusColor(r.server)} bg={bg}>{statusStr}</span>
+              {cols.showLast && <span fg={sel ? t.selFg : t.dim} bg={bg}>{sep + lastStr}</span>}
+              <span fg={sel ? t.selFg : t.dim} bg={bg}>{rightPad}</span>
+            </text>
+          </box>
+        </Zone>,
+      )
+      lines.push(
+        <Zone key={`${r.name}2`} {...mouse}>
+          <box flexShrink={0} height={1}>
+            <Line text={secondLine} width={inner} fg={sel ? t.selFg : t.dim} bg={bg} />
+          </box>
+        </Zone>,
+      )
+      if (rowGap && k < slice.length - 1) lines.push(<Line key={`${r.name}gap`} text="" width={inner} />)
     })
-    if (!list.length) lines.push(<Line key="none" text={this.model.rows.length ? `   no profile matches "${this.filter.value}"` : '   no profiles yet: n adds one'} width={inner} fg={t.dim} />)
+    if (!list.length) lines.push(<Line key="none" text={`${' '.repeat(cols.prefixW)}${this.model.rows.length ? `no profile matches "${this.filter.value}"` : 'no profiles yet: n adds one'}`} width={inner} fg={t.dim} />)
     while (lines.length < listHeight) lines.push(<Line key={`pad${lines.length}`} text="" width={inner} />)
+
     const more = list.length > visibleRows ? ` ${this.scroll > 0 ? g.up : ' '}${this.scroll + visibleRows < list.length ? g.down : ' '}` : ''
-    const header = `    ${pad('Name', nameW)}${pad('Short', shortW)}${pad('Server', serverW)}${pad('Status', statusW)}${pad('Last used', lastW)}`
+    const headerCols = [
+      pad('Name', cols.nameW),
+      pad('Short', cols.shortW),
+      pad('Server', cols.serverW),
+      pad('Status', cols.statusW),
+      ...(cols.showLast ? [padLeft('Last used', cols.lastW)] : []),
+    ].join(sep)
+    const header = `${' '.repeat(cols.prefixW)}${headerCols}${rightPad}`
+    const headerLine = more ? pad(header, Math.max(1, inner - more.length)) + more : pad(header, inner)
+    const rule = ` ${g.rule.repeat(Math.max(1, inner - 2))} `
+
     const commands = !this.filter.value && !this.filtering
     const enter = this.options.enterLabel ?? 'Enter switches'
     const keys = commands
       ? [{ text: enter }, { text: 'n add' }, { text: 'e edit' }, { text: 'd remove', drop: 1 }, { text: '* default', drop: 1 }, { text: 'r probe', drop: 3 }, { text: 'type to filter', drop: 2 }, { text: this.options.escLabel ?? 'Esc closes' }]
       : [{ text: `${list.length} of ${this.model.rows.length}` }, { text: enter }, { text: 'F7 add', drop: 2 }, { text: 'F4 edit', drop: 2 }, { text: 'F8 remove', drop: 3 }, { text: 'Esc clears' }]
-    const legend = `* default  ${g.mark} in use`
+    const countLabel = this.filter.value ? `${list.length} of ${this.model.rows.length}` : `${this.model.rows.length} ${this.model.rows.length === 1 ? 'server' : 'servers'}`
+    const legendGap = inner - 21 - (cellWidth(countLabel) + 1)
+    const showCount = legendGap >= 2
+    const filterLabel = 'Filter '
+    const filterW = Math.max(10, inner - 2 - filterLabel.length)
+
     return (
       <Frame title={this.options.title ?? 'Servers  (Ctrl+O)'} width={width} height={height} screenWidth={sw} screenHeight={sh} top={top}>
-        <box paddingLeft={1}><EditorLine editor={this.filter} width={inner - 2} focused={!commands || undefined} placeholder="type to filter by name, short name, description or server · / then any letter" /></box>
-        <Line text={pad(header, inner - more.length) + more} width={inner} fg={t.acc} />
+        <box flexDirection="row" paddingLeft={1} height={1} flexShrink={0}>
+          <text flexShrink={0} wrapMode="none" fg={commands ? t.dim : t.acc}>{filterLabel}</text>
+          <EditorLine editor={this.filter} width={filterW} focused={!commands || undefined} placeholder="filter by name, short, server or description · / then any letter" />
+        </box>
+        {spacious && <Line text="" width={inner} />}
+        <Line text={headerLine} width={inner} fg={t.acc} bold />
+        {spacious && <Line text={rule} width={inner} fg={t.border} />}
         {lines}
-        <Line text={` ${this.note || legend}`} width={inner} fg={this.note ? (this.noteKind === 'error' ? t.err : t.acc2) : t.dim} />
+        {spacious && <Line text={rule} width={inner} fg={t.border} />}
+        {this.note ? (
+          <Line text={` ${this.note}`} width={inner} fg={this.noteKind === 'error' ? t.err : t.acc2} />
+        ) : (
+          <text flexShrink={0} wrapMode="none">
+            <span fg={t.acc2}>{' *'}</span>
+            <span fg={t.dim}>{' default   '}</span>
+            <span fg={t.ok}>{g.mark}</span>
+            <span fg={t.dim}>{showCount ? ` in use${' '.repeat(legendGap)}${countLabel} ` : pad(' in use', Math.max(1, inner - 14))}</span>
+          </text>
+        )}
         <Line text={` ${hint(keys, inner - 2)}`} width={inner} fg={t.dim} />
       </Frame>
     )
