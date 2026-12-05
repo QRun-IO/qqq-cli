@@ -27,16 +27,16 @@ export function writeFileAtomic(file: string, content: string | Uint8Array, opti
   try {
     writeFileSync(tmp, content, options.mode !== undefined ? { mode: options.mode } : undefined)
     let lastError: unknown
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
       try {
         renameSync(tmp, file)
         return
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         lastError = error
-        if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw error
-        // brief synchronous backoff (~10..50ms) for transient Windows file locks
-        const end = Date.now() + 10 * (attempt + 1)
+        if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error
+        // brief synchronous backoff with jitter (~15..165ms) for transient Windows file locks / AV scans
+        const end = Date.now() + 15 * (attempt + 1) + (randomBytes(1)[0]! % 16)
         while (Date.now() < end) { /* wait */ }
       }
     }
