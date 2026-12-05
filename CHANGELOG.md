@@ -5,6 +5,17 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-05
+
+Patch release improving readability and spacing in the `qqq ui` server connect screen (`Connect to a server` / `Servers (Ctrl+O)`). Packages: `@qrun-io/qqq-cli` 1.1.1 (with unchanged `@qrun-io/qqq-core` 1.1.0, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Fixed
+
+- **`qqq ui` connect screen (`Connect to a server` / `Servers (Ctrl+O)`):**
+  - Added explicit 2-space column gutters between `Name`, `Short`, `Server`, `Status` and `Last used` so adjacent values never collide (such as `UI API 1.11.0` running into `4 days ago`, or hostnames running into short names).
+  - Replaced the fixed 16-character `Name` cap and 40-character `Server` cap with content-aware column widths and right-aligned `Last used`, keeping full hostnames and URLs visible on wide terminals while still fitting cleanly at `80×24`.
+  - Added clearer visual structure and breathing room: a `Filter` label, horizontal rules separating headers and footer, spacing between profiles, flush-aligned subtitles under `Name`, a right-aligned server count, and per-column colour hierarchy (bold `Name`, accented `Short`, green/red `Status`, muted `Last used`). Automatically degrades to compact density on small terminals or whenever spacious spacing would shrink the large Query splash art.
+
 ## [1.1.0] - 2026-11-29
 
 First production release after `1.0.0`, superseding release candidates `1.0.1-rc.1` through `1.0.1-rc.4`
