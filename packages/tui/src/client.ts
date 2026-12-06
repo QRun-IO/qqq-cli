@@ -62,11 +62,28 @@ export interface TableMetaData {
   [key: string]: unknown
 }
 
+export type AppSectionRole = 'PRIMARY' | 'HISTORY' | 'SETTINGS' | 'GROUP'
+
+export interface AppSectionMetaData {
+  name?: string
+  label?: string
+  role?: AppSectionRole | string
+  collapsedByDefault?: boolean
+  tables?: string[]
+  processes?: string[]
+  reports?: string[]
+  apps?: string[]
+}
+
 export interface AppTreeNode {
   type: string
   name: string
   label: string
+  navLabel?: string
+  keywords?: string[]
   children?: AppTreeNode[]
+  sectionRole?: AppSectionRole
+  collapsedByDefault?: boolean
 }
 
 export interface VersionInfo {
