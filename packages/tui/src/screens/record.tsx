@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { exportFileName, FormSession, notEditableMessage, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, type DynamicFormPayload, ResultCursor, associationGroups, childFilter, exposedJoins, formatSize, helpEntryText, selectHelpContent, planJoins, readViewSettings, withJoinFields, readChildRows, relatedRecordTarget, saveDownload, widgetAssociation, valueText, widgetToBlocks, writeViewSettings, type AssociationGroup, type FieldMeta, type TagEntry, type QueryRecord, type RenderBlock, type TableMetaLike } from '@qrun-io/qqq-core'
+import { exportFileName, FormSession, notEditableMessage, dynamicFormFields, dynamicFormMissing, dynamicFormSubmission, dynamicFormValues, type DynamicFormPayload, ResultCursor, associationGroups, childFilter, childWidgetColumns, exposedJoins, formatSize, helpEntryText, selectHelpContent, planJoins, readViewSettings, withJoinFields, readChildRows, relatedRecordTarget, saveDownload, widgetAssociation, valueText, widgetToBlocks, writeViewSettings, type AssociationGroup, type FieldMeta, type TagEntry, type QueryRecord, type RenderBlock, type TableMetaLike, type WidgetMetaLike } from '@qrun-io/qqq-core'
 import { openShareDialog, shareState } from '../overlays/share'
 import { FieldsFormScreen } from './fields-form'
 import { WidgetView } from '../widget-view'
@@ -36,6 +36,17 @@ import { defaultColumns } from './table'
 import { changeEvent, history } from '../history/record'
 
 type FullRecord = QueryRecord & { associatedRecords?: Record<string, QueryRecord[]> }
+
+interface ChildRecordListPayload {
+  type?: string
+  childTableMetaData?: TableMetaData
+  queryOutput?: { records?: QueryRecord[]; totalCount?: number | null }
+  totalRows?: number
+  canAddChildRecord?: boolean
+  disableRowClick?: boolean
+  omitFieldNames?: string[] | string | null
+  onlyIncludeFieldNames?: string[] | string | null
+}
 
 /** The record a field links to (LINK adornment, or a possible-value source that is a table), through the kernel. */
 export function linkTarget(store: AppStore, field: FieldMetaData, record?: QueryRecord): string | undefined {
@@ -349,14 +360,14 @@ export class RecordScreen implements Screen {
     this.list.setRows(rows)
     // back from a child record: land on the child that was viewed last (it may have stepped)
     if (this.openedChild) {
-      const key = `c:${this.openedChild.gi}:${this.openedChild.cursor.index}`
+      const key = `${this.openedChild.keyPrefix}:${this.openedChild.cursor.index}`
       const at = rows.findIndex((r) => r.key === key)
       if (at >= 0) this.list.cursor = at
     }
   }
 
   /** The child list and cursor of the child record opened last. */
-  openedChild?: { gi: number; cursor: ResultCursor }
+  openedChild?: { keyPrefix: string; okey: string; cursor: ResultCursor }
 
   groups: AssociationGroup[] = []
   /** First record shown by each scrolled child list (by group title); reset when stepping records. */
@@ -423,12 +434,37 @@ export class RecordScreen implements Screen {
     return rows
   }
 
+  /** Whether a widget section is a childRecordList (by widget metadata or loaded payload). */
+  private isChildListWidget(wname: string): boolean {
+    const payload = this.widgetPayloads.get(wname) as { type?: string } | undefined
+    const metaType = (this.store.meta?.widgets as Record<string, { type?: string }> | undefined)?.[wname]?.type
+    return (payload?.type ?? metaType) === 'childRecordList'
+  }
+
+  /** Loaded data of a childRecordList widget section, or undefined until ready. */
+  private childWidgetData(wname: string): { payload: ChildRecordListPayload; child: TableMetaData; records: QueryRecord[]; label: string } | undefined {
+    const payload = this.widgetPayloads.get(wname) as ChildRecordListPayload | undefined
+    const child = payload?.childTableMetaData
+    if (!payload || !child?.name || !child.fields) return undefined
+    const records = (payload.queryOutput?.records ?? []) as QueryRecord[]
+    const label = (this.meta?.sections ?? []).find((x) => x.widgetName === wname)?.label ?? child.label ?? wname
+    return { payload, child, records, label }
+  }
+
+  /** Fields on a child table that point back at this parent table (used to hide redundant parent columns and prefill F7). */
+  private parentLinkFields(child: TableMetaData): string[] {
+    return Object.values(child.fields ?? {})
+      .filter((f) => f.possibleValueSourceName === this.tableName || f.adornments?.some((a) => a.type === 'LINK' && (a.values as Record<string, unknown> | undefined)?.toRecordFromTable === this.tableName))
+      .map((f) => f.name)
+  }
+
   /** A widget section. It keeps the tallest height it has had here, so stepping records (and loading) does not shrink it. */
   widgetRows(s: SectionMetaData, inner: number): Row[] {
     const t = theme()
     const g = glyphs()
     const meta = this.meta!
     const wname = s.widgetName!
+    if (this.isChildListWidget(wname)) return this.childWidgetRows(s, inner)
     const rows: Row[] = [{ text: '' }]
     rows.push({ text: `${s.label} ${g.rule.repeat(Math.max(0, Math.min(60, inner - s.label.length - 2)))}`, fg: t.acc, bold: true, key: `w:${wname}`, action: () => this.widgetViews.get(wname)?.actionsMenu() })
     const w = this.widgets.get(wname)
@@ -444,6 +480,67 @@ export class RecordScreen implements Screen {
     return padRows(rows, height)
   }
 
+  /** A childRecordList widget not backed by table.associations: fixed-height scrollable box with Enter to open. */
+  childWidgetRows(s: SectionMetaData, inner: number): Row[] {
+    const t = theme()
+    const g = glyphs()
+    const wname = s.widgetName!
+    const rows = this.childRowCount()
+    const w = this.widgets.get(wname)
+    const keyPrefix = `wc:${wname}`
+    const okey = `w:${wname}`
+    const onHeading = () => this.widgetViews.get(wname)?.actionsMenu()
+    if (!w) {
+      return childBox({ heading: s.label, inner, rows, offset: 0, columns: [], cells: [], unavailable: 'loading…', key: () => keyPrefix, onHeading, rule: g.rule, colors: { heading: t.acc, dim: t.dim } })
+    }
+    if ('error' in w) {
+      return childBox({ heading: s.label, inner, rows, offset: 0, columns: [], cells: [], unavailable: w.error, key: () => keyPrefix, onHeading, rule: g.rule, colors: { heading: t.acc, dim: t.dim } })
+    }
+    const data = this.childWidgetData(wname)
+    if (!data) {
+      return childBox({ heading: s.label, inner, rows, offset: 0, columns: [], cells: [], unavailable: 'no metadata', key: () => keyPrefix, onHeading, rule: g.rule, colors: { heading: t.acc, dim: t.dim } })
+    }
+    const { payload, child, records } = data
+    let offset = this.childOffsets.get(okey) ?? 0
+    if (this.openedChild?.keyPrefix === keyPrefix) {
+      const at = this.openedChild.cursor.index
+      if (at < offset) offset = at
+      else if (at >= offset + rows) offset = at - rows + 1
+    }
+    offset = clampOffset(offset, records.length, rows)
+    this.childOffsets.set(okey, offset)
+    const widgetMeta = (this.store.meta?.widgets as Record<string, WidgetMetaLike> | undefined)?.[wname]
+    const onlyRaw = payload.onlyIncludeFieldNames ?? widgetMeta?.defaultValues?.onlyIncludeFieldNames
+    const hasOnly = Array.isArray(onlyRaw) ? onlyRaw.length > 0 : typeof onlyRaw === 'string' && onlyRaw.trim().length > 0
+    const mergedWidget: WidgetMetaLike = {
+      ...widgetMeta,
+      defaultValues: {
+        ...(widgetMeta?.defaultValues ?? {}),
+        ...(payload.omitFieldNames !== undefined && payload.omitFieldNames !== null ? { omitFieldNames: payload.omitFieldNames } : {}),
+        ...(payload.onlyIncludeFieldNames !== undefined && payload.onlyIncludeFieldNames !== null ? { onlyIncludeFieldNames: payload.onlyIncludeFieldNames } : {}),
+      },
+    }
+    const bindingFields = hasOnly ? [] : this.parentLinkFields(child)
+    const computed = childWidgetColumns(child as unknown as TableMetaLike, { widget: mergedWidget, bindingFields })
+    const names = (computed.length ? computed : Object.keys(child.fields).filter((n) => !child.fields[n]!.isHidden && !child.fields[n]!.isHeavy)).filter((n) => child.fields[n])
+    const canAdd = this.newWidgetChildRefusal(wname) === undefined
+    return childBox({
+      heading: s.label,
+      inner,
+      rows,
+      offset,
+      columns: names.map((n) => ({ label: child.fields[n]!.label, width: childColumnWidth(child.fields[n]!) })),
+      cells: records.map((r) => names.map((n) => fieldCell(r, child.fields[n]!))),
+      total: typeof payload.totalRows === 'number' ? payload.totalRows : undefined,
+      emptyText: canAdd ? '(none) · F7 adds one' : '(none)',
+      key: (index) => (index === undefined ? keyPrefix : `${keyPrefix}:${index}`),
+      onHeading,
+      onOpen: (index) => this.openWidgetChild(wname, index),
+      rule: g.rule,
+      colors: { heading: t.acc, dim: t.dim },
+    })
+  }
+
   /** A child list: a box of fixed height (childRowCount data rows), padded when short, scrolled when long. */
   childRows(item: Extract<LayoutItem, { kind: 'children' }>, inner: number): Row[] {
     const t = theme()
@@ -454,7 +551,7 @@ export class RecordScreen implements Screen {
     const rows = this.childRowCount()
     let offset = this.childOffsets.get(this.offsetKey(group)) ?? 0
     // back from a child record: scroll the list to the child viewed last
-    if (this.openedChild?.gi === gi) {
+    if (this.openedChild?.keyPrefix === `c:${gi}`) {
       const at = this.openedChild.cursor.index
       if (at < offset) offset = at
       else if (at >= offset + rows) offset = at - rows + 1
@@ -479,13 +576,22 @@ export class RecordScreen implements Screen {
     })
   }
 
-  /** The child list the cursor is on (its heading or one of its rows), with the record index under the cursor. */
-  focusedList(): { gi: number; group: AssociationGroup; index?: number } | undefined {
-    const m = /^c:(\d+)(?::(\d+))?$/.exec(this.list.current?.key ?? '')
-    if (!m) return undefined
-    const gi = Number(m[1])
-    const group = this.groups[gi]
-    return group ? { gi, group, ...(m[2] !== undefined ? { index: Number(m[2]) } : {}) } : undefined
+  /** The child list the cursor is on (association or childRecordList widget), with the record index under the cursor. */
+  focusedList(): { keyPrefix: string; okey: string; label: string; count: number; index?: number } | undefined {
+    const key = this.list.current?.key ?? ''
+    const cm = /^c:(\d+)(?::(\d+))?$/.exec(key)
+    if (cm) {
+      const gi = Number(cm[1])
+      const group = this.groups[gi]
+      return group ? { keyPrefix: `c:${gi}`, okey: this.offsetKey(group), label: group.label, count: group.records.length, ...(cm[2] !== undefined ? { index: Number(cm[2]) } : {}) } : undefined
+    }
+    const wm = /^wc:([^:]+)(?::(\d+))?$/.exec(key)
+    if (wm) {
+      const wname = wm[1]!
+      const data = this.childWidgetData(wname)
+      return data ? { keyPrefix: `wc:${wname}`, okey: `w:${wname}`, label: data.label, count: data.records.length, ...(wm[2] !== undefined ? { index: Number(wm[2]) } : {}) } : undefined
+    }
+    return undefined
   }
 
   /**
@@ -495,10 +601,10 @@ export class RecordScreen implements Screen {
   scrollList(key: Key): boolean {
     const focus = this.focusedList()
     if (!focus) return false
-    const count = focus.group.records.length
+    const count = focus.count
     const rows = this.childRowCount()
     if (count <= rows) return false
-    const okey = this.offsetKey(focus.group)
+    const okey = focus.okey
     const offset = this.childOffsets.get(okey) ?? 0
     const ch = charOf(key)
     const single = this.store.singleKeys
@@ -507,7 +613,7 @@ export class RecordScreen implements Screen {
     if (key.name === 'pagedown' || key.name === 'pageup') {
       next = clampOffset(offset + (key.name === 'pagedown' ? rows : -rows), count, rows)
       if (next === offset) {
-        this.store.flash(key.name === 'pagedown' ? `last rows of ${focus.group.label} (] steps to the next record)` : `first rows of ${focus.group.label} ([ steps to the previous record)`)
+        this.store.flash(key.name === 'pagedown' ? `last rows of ${focus.label} (] steps to the next record)` : `first rows of ${focus.label} ([ steps to the previous record)`)
         return true
       }
       if (index !== undefined) index = Math.min(count - 1, Math.max(0, index + next - offset))
@@ -522,7 +628,7 @@ export class RecordScreen implements Screen {
     } else return false
     this.childOffsets.set(okey, next)
     this.build()
-    const at = this.list.rows.findIndex((r) => r.key === (index === undefined ? `c:${focus.gi}` : `c:${focus.gi}:${index}`))
+    const at = this.list.rows.findIndex((r) => r.key === (index === undefined ? focus.keyPrefix : `${focus.keyPrefix}:${index}`))
     if (at >= 0) this.list.cursor = at
     return true
   }
@@ -543,8 +649,46 @@ export class RecordScreen implements Screen {
     const records = group.records as QueryRecord[]
     const cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.store.client!.fetch, table: group.table, filter: this.childFilterOf(group), pageSize: 50, primaryKeyField: child.primaryKeyField, index })
     cursor.seed(0, records.slice(0, 50), records.length)
-    this.openedChild = { gi: this.groups.indexOf(group), cursor }
+    const gi = this.groups.indexOf(group)
+    this.openedChild = { keyPrefix: `c:${gi}`, okey: this.offsetKey(group), cursor }
     openRecord(this.store, group.table, String(records[index]?.values?.[child.primaryKeyField] ?? ''), { cursor, label: records[index]?.recordLabel })
+  }
+
+  /** Opens a record from a childRecordList widget section, with a cursor over its loaded siblings. */
+  openWidgetChild(wname: string, index: number): void {
+    const data = this.childWidgetData(wname)
+    if (!data) return
+    const { payload, child, records } = data
+    if (payload.disableRowClick === true) return this.store.flash('row opening is disabled for this list')
+    const rec = records[index]
+    const pkField = child.primaryKeyField || 'id'
+    const pk = rec?.values?.[pkField]
+    if (pk === undefined || pk === null || pk === '') return this.store.flash('this row has no record key')
+    const cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.store.client!.fetch, table: child.name, filter: { criteria: [], booleanOperator: 'AND' }, pageSize: Math.max(50, records.length), primaryKeyField: pkField, index })
+    cursor.seed(0, records, records.length)
+    this.openedChild = { keyPrefix: `wc:${wname}`, okey: `w:${wname}`, cursor }
+    openRecord(this.store, child.name, String(pk), { cursor, label: rec.recordLabel })
+  }
+
+  /** Why a child cannot be added to a childRecordList widget section, or undefined. */
+  newWidgetChildRefusal(wname: string): string | undefined {
+    const data = this.childWidgetData(wname)
+    if (!data) return 'child list not loaded'
+    const widgetMeta = (this.store.meta?.widgets as Record<string, WidgetMetaLike> | undefined)?.[wname]
+    const canAdd = data.payload.canAddChildRecord ?? Boolean(widgetMeta?.defaultValues?.canAddChildRecord)
+    if (!canAdd) return `adding ${data.label} is not enabled here`
+    if (!permits((this.store.meta?.tables?.[data.child.name] ?? data.child) as never, 'insert')) return `you may not create records in ${data.child.label ?? data.label}`
+    return undefined
+  }
+
+  newWidgetChild(wname: string): void {
+    const refusal = this.newWidgetChildRefusal(wname)
+    if (refusal) return this.store.flash(refusal, 'error')
+    const data = this.childWidgetData(wname)!
+    const parentVal = this.record?.values?.[this.meta?.primaryKeyField ?? 'id'] ?? this.primaryKey
+    const links = this.parentLinkFields(data.child)
+    const initial = links.length === 1 && parentVal !== undefined ? { [links[0]!]: parentVal } : undefined
+    openForm(this.store, data.child.name, { mode: 'create', ...(initial ? { initial } : {}) })
   }
 
   /**
@@ -602,6 +746,11 @@ export class RecordScreen implements Screen {
     const key = this.list.current?.key ?? ''
     if (!key.startsWith('c:')) return undefined
     return this.groups[Number(key.split(':')[1])]
+  }
+
+  currentWidgetChild(): string | undefined {
+    const m = /^wc:([^:]+)(?::\d+)?$/.exec(this.list.current?.key ?? '')
+    return m ? m[1] : undefined
   }
 
   deleteRecord(): void {
@@ -741,7 +890,14 @@ export class RecordScreen implements Screen {
   }
 
   fkeys(): FKeyLabels {
-    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: null, 7: this.currentAssociation() ? (this.newChildRefusal(this.currentAssociation()!) ? null : 'NewChild') : !permits(this.meta as never, 'insert') ? null : 'New', 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
+    const assoc = this.currentAssociation()
+    const widgetChild = !assoc ? this.currentWidgetChild() : undefined
+    const f7 = assoc
+      ? (this.newChildRefusal(assoc) ? null : 'NewChild')
+      : widgetChild
+        ? (this.newWidgetChildRefusal(widgetChild) ? null : 'NewChild')
+        : (!permits(this.meta as never, 'insert') ? null : 'New')
+    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: null, 7: f7, 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
   }
 
   onKey(key: Key): boolean {
@@ -761,7 +917,9 @@ export class RecordScreen implements Screen {
       case 'f4': if (this.primaryKey !== undefined) openForm(this.store, this.tableName, { mode: 'edit', primaryKey: this.primaryKey, tableVariant: this.tableVariant }); return true
       case 'f7': {
         const a = this.currentAssociation()
+        const w = !a ? this.currentWidgetChild() : undefined
         if (a) this.newChild(a)
+        else if (w) this.newWidgetChild(w)
         else openForm(this.store, this.tableName, { mode: 'create' })
         return true
       }

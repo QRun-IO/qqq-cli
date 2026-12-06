@@ -13,7 +13,7 @@
 import { openRealtimeStream } from '@qrun-io/qqq-ui-api-client'
 import { History, MetaDataIndex, addRecent, currentCredential, readIdleMinutes, type MetaDataDocument, type RecentItem } from '@qrun-io/qqq-core'
 import { TUI_CHANNEL, TuiClient, type VersionInfo } from './client'
-import { charOf, isPrintable, type Key } from './keys'
+import { charOf, isPrintable, normalizeKeypad, type Key } from './keys'
 import { bankKey, legacyProfile, shiftNumber, type LegacyProfile } from './keys/fkeys'
 import { ChoiceOverlay, ConfirmOverlay, CliCommandOverlay, MessageOverlay } from './overlays/basic'
 import { Extensions } from './extensions'
@@ -366,8 +366,10 @@ export class AppStore {
 
   // ---- keys ----
 
-  handleKey(raw: Key): void {
+  handleKey(input: Key): void {
     this.lastInput = Date.now()
+    // keypad Enter/digits/arrows (kitty protocol: kpenter, kp7, kpup…) act as their main-keyboard keys
+    const raw = normalizeKeypad(input)
     // Ctrl+F / Ctrl+B page forward and back everywhere: no terminal or tmux intercepts them
     let key: Key = raw.ctrl && (raw.name === 'f' || raw.name === 'b') ? { name: raw.name === 'f' ? 'pagedown' : 'pageup', sequence: '' } : raw
     // F-key fallbacks for terminals that take the F-keys: Esc then a digit (arrives as Alt+digit) or Ctrl+digit; 0 is F10.

@@ -224,6 +224,7 @@ export function childWidgetColumns(childTable: TableMetaLike, options: { widget?
   const names: string[] = []
   for (const section of sections) for (const name of section.fieldNames ?? []) if (!names.includes(name)) names.push(name)
   if (!names.length) names.push(...Object.keys(childTable.fields))
+  else for (const name of only) if (childTable.fields[name] && !names.includes(name)) names.push(name)
   const pk = childTable.primaryKeyField
   if (pk && names.includes(pk)) names.splice(0, 0, ...names.splice(names.indexOf(pk), 1))
   return names.filter((name) => {

@@ -193,3 +193,14 @@ describe('key events and the profile', () => {
     expect(legacyProfile({ TERM: 'xterm', QQQ_FKEYS: 'bogus' })).toBe('vt220')
   })
 })
+
+test('keypad keys (kitty protocol) act as their main-keyboard keys', async () => {
+  const { normalizeKeypad } = await import('../src/keys')
+  // Windows Terminal (kitty keyboard protocol) sends keypad Enter as CSI 57414 u
+  expect(normalizeKeypad(parseKeypress('[57414u', { useKittyKeyboard: true }) as never).name).toBe('return')
+  expect(normalizeKeypad({ name: 'kpenter', sequence: '\x1b[57414u' })).toMatchObject({ name: 'return', sequence: '\r' })
+  expect(normalizeKeypad({ name: 'kp7', sequence: '\x1b[57406u' })).toMatchObject({ name: '7', sequence: '7' })
+  expect(normalizeKeypad({ name: 'kpup', sequence: '\x1b[57419u' })).toMatchObject({ name: 'up' })
+  expect(normalizeKeypad({ name: 'kpminus', sequence: '-' })).toMatchObject({ name: '-', sequence: '-' })
+  expect(normalizeKeypad({ name: 'return', sequence: '\r' })).toEqual({ name: 'return', sequence: '\r' })
+})
