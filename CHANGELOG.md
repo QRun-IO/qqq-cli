@@ -5,6 +5,15 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-06
+
+Patch release making server-side child record lists navigable in the `qqq ui` record view and making the numeric keypad Enter key work on Windows. Packages: `@qrun-io/qqq-cli` 1.1.2 and `@qrun-io/qqq-core` 1.1.2 (with unchanged `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Fixed
+
+- **`qqq ui` record view, `childRecordList` widgets not backed by a table association** (such as `Project Items` or `Room Versions`): these sections were drawn as static text, so the cursor could not enter them. They are now fixed-height child boxes like association lists: arrow keys move into the rows, PgDn/PgUp and j/k scroll, Enter opens the child record (with `[`/`]` stepping through its siblings), F7 adds a child when the widget allows it, and the column linking back to the parent record is left out. The widget's `omitFieldNames`/`onlyIncludeFieldNames` choose the columns (`@qrun-io/qqq-core`).
+- **Numeric keypad on Windows Terminal and other kitty-keyboard-protocol terminals:** keypad Enter, digits, operators and navigation keys arrive as distinct keys (`kpenter`, `kp7`, `kpup`…) and were ignored; they now act as their main-keyboard keys everywhere in `qqq ui`.
+
 ## [1.1.1] - 2026-12-05
 
 Patch release improving readability and spacing in the `qqq ui` server connect screen (`Connect to a server` / `Servers (Ctrl+O)`) and hardening Windows metadata cache writes against concurrent `EPERM` rename races. Packages: `@qrun-io/qqq-cli` 1.1.1 and `@qrun-io/qqq-core` 1.1.1 (with unchanged `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

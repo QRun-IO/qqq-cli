@@ -84,6 +84,10 @@ export interface ChildBoxInput {
   columns: Array<{ label: string; width: number }>
   /** Every record's cells, in column order. */
   cells: string[][]
+  /** Total records on the server when larger than `cells.length` (e.g. a capped widget list). */
+  total?: number
+  /** Count-line text when `cells.length === 0` (defaults to the add-child hint). */
+  emptyText?: string
   /** Set when the children cannot be read; the box keeps its height. */
   unavailable?: string
   /** Row key of the heading (`c:0`) and of the record at an index (`c:0:7`). */
@@ -100,18 +104,20 @@ export function clampOffset(offset: number, count: number, rows: number): number
 }
 
 /** The count line under a child list: none, the count, or the rows shown when it scrolls. */
-export function childBoxIndicator(count: number, offset: number, rows: number): string {
-  if (!count) return '(none) · Enter on the heading or F7 adds one'
-  if (count <= rows) return `${count} row${count === 1 ? '' : 's'}`
+export function childBoxIndicator(count: number, offset: number, rows: number, options?: { total?: number; emptyText?: string }): string {
+  if (!count) return options?.emptyText ?? '(none) · Enter on the heading or F7 adds one'
+  const more = options?.total !== undefined && options.total > count ? ` (${options.total} total)` : ''
+  if (count <= rows) return `${count} row${count === 1 ? '' : 's'}${more}`
   const first = clampOffset(offset, count, rows)
-  return `rows ${first + 1}-${first + rows} of ${count} · PgDn/PgUp or j/k scroll`
+  return `rows ${first + 1}-${first + rows} of ${count}${more} · PgDn/PgUp or j/k scroll`
 }
 
 /** Rows of a child list: blank, heading, column header, exactly `rows` data rows (blank-padded), count line. */
 export function childBox(input: ChildBoxInput): Row[] {
   const indent = input.indent ?? ''
   const count = input.cells.length
-  const heading = `${indent}${input.heading} (${count}) `
+  const total = input.total !== undefined && input.total >= count ? input.total : count
+  const heading = `${indent}${input.heading} (${total}) `
   const out: Row[] = [{ text: '' }, { text: heading + input.rule.repeat(Math.max(0, Math.min(60, input.inner - heading.length - 6))), fg: input.colors.heading, bold: true, key: input.key(), action: input.onHeading }]
   const height = input.rows + 4
   if (input.unavailable) {
@@ -128,7 +134,7 @@ export function childBox(input: ChildBoxInput): Row[] {
     if (!cells) out.push({ text: '' })
     else out.push({ text: line(cells), key: input.key(index), action: input.onOpen ? () => input.onOpen!(index) : undefined })
   }
-  out.push({ text: `${indent}  ${childBoxIndicator(count, first, input.rows)}`, fg: input.colors.dim })
+  out.push({ text: `${indent}  ${childBoxIndicator(count, first, input.rows, { total: input.total, emptyText: input.emptyText })}`, fg: input.colors.dim })
   return out
 }
 

@@ -11,6 +11,7 @@
 import { formatTable, type Row } from '../render/output.js'
 import { displayDateTime } from '../forms/datetime.js'
 import { decodeEntities, stripTags } from '../render/text.js'
+import { childWidgetColumns, type TableMetaLike, type WidgetMetaLike } from '../records/associations.js'
 
 export type RenderBlock =
   | { kind: 'heading'; text: string; sub?: string }
@@ -231,9 +232,36 @@ export function widgetToBlocks(data: unknown, context: WidgetContext = {}): Rend
       const childMeta = (w.childTableMetaData ?? {}) as J
       const fields = (childMeta.fields ?? {}) as Record<string, J>
       const records = (((w.queryOutput ?? {}) as J).records ?? []) as J[]
-      const names = Object.keys(fields).filter((n) => !fields[n]!.isHidden).slice(0, 8)
+      const defaults = (meta.defaultValues ?? {}) as J
+      const mergedWidget: WidgetMetaLike = {
+        ...meta,
+        defaultValues: {
+          ...defaults,
+          ...(w.omitFieldNames !== undefined && w.omitFieldNames !== null ? { omitFieldNames: w.omitFieldNames } : {}),
+          ...(w.onlyIncludeFieldNames !== undefined && w.onlyIncludeFieldNames !== null ? { onlyIncludeFieldNames: w.onlyIncludeFieldNames } : {}),
+        },
+      }
+      const computed = Object.keys(fields).length
+        ? childWidgetColumns(childMeta as unknown as TableMetaLike, { widget: mergedWidget })
+        : []
+      const names = (computed.length ? computed : Object.keys(fields).filter((n) => !fields[n]!.isHidden && !fields[n]!.isHeavy)).slice(0, 8)
+      const childTable = str(childMeta.name)
+      const pkField = str(childMeta.primaryKeyField || 'id')
+      const clickable = Boolean(childTable) && w.disableRowClick !== true
       if (!records.length) empty()
-      else blocks.push({ kind: 'table', columns: names, headers: names.map((n) => str(fields[n]!.label ?? n)), rows: records.map((r) => Object.fromEntries(names.map((n) => [n, str(((r.displayValues ?? {}) as J)[n] ?? ((r.values ?? {}) as J)[n])]))) })
+      else {
+        blocks.push({
+          kind: 'table',
+          columns: names,
+          headers: names.map((n) => str(fields[n]!.label ?? n)),
+          rows: records.map((r) => {
+            const row: Row = Object.fromEntries(names.map((n) => [n, str(((r.displayValues ?? {}) as J)[n] ?? ((r.values ?? {}) as J)[n])]))
+            const pk = str(((r.values ?? {}) as J)[pkField])
+            if (clickable && pk) row.__href = `/app/${encodeURIComponent(childTable)}/${encodeURIComponent(pk)}`
+            return row
+          }),
+        })
+      }
       if (w.totalRows !== undefined) blocks.push({ kind: 'text', text: `${str(w.totalRows)} ${str(childMeta.label ?? 'records')}` })
       break
     }

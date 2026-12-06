@@ -196,3 +196,76 @@ test('collaboration takes no rows above the sections: the same lines with the ex
   expect(headings(wide2)).toEqual(headings(wide))
   expect(Math.max(...wide.list.rows.map((r) => r.text.length))).toBeLessThanOrEqual(160 - 2 - 36)
 })
+
+// a childRecordList widget the table does not expose as an association (the server queries the children)
+const project: TableMetaData = {
+  name: 'project', label: 'Project', primaryKeyField: 'id',
+  fields: { id: f('id', 'Id', 'INTEGER'), name: f('name', 'Name') },
+  sections: [
+    { name: 'identity', label: 'Identity', tier: 'T1', fieldNames: ['id', 'name'] },
+    { name: 'items', label: 'Project Items', tier: 'T2', widgetName: 'projectItems' },
+  ],
+}
+const projectItem: TableMetaData = {
+  name: 'project_item', label: 'Project Item', primaryKeyField: 'id',
+  fields: { id: f('id', 'Id', 'INTEGER'), projectId: f('projectId', 'Project', 'INTEGER', { possibleValueSourceName: 'project' }), itemName: f('itemName', 'Item Name'), status: f('status', 'Status') },
+  sections: [{ name: 'item', label: 'Item', tier: 'T1', fieldNames: ['id', 'projectId', 'itemName', 'status'] }],
+}
+const items = (n: number) => Array.from({ length: n }, (_, i) => ({ values: { id: 11 + i, projectId: 3, itemName: `Item ${i}`, status: 'Draft' }, displayValues: { projectId: 'New Room Layout' }, recordLabel: `Item ${i}` }))
+
+async function widgetChildScreen(n: number, payload: Record<string, unknown> = {}): Promise<{ screen: RecordScreen; widgetCalls: string[] }> {
+  const widgetCalls: string[] = []
+  const store = {
+    client: {
+      tableMeta: async (name: string) => (name === 'project' ? project : projectItem),
+      record: async () => ({ values: { id: 3, name: 'New Room Layout' }, recordLabel: 'New Room Layout' }),
+      widget: async (name: string) => { widgetCalls.push(name); return { type: 'childRecordList', childTableMetaData: projectItem, queryOutput: { records: items(n) }, totalRows: n, canAddChildRecord: true, ...payload } },
+      server: 'http://fake.test', fetch,
+    },
+    meta: { tables: { project: { name: 'project', label: 'Project' }, project_item: { name: 'project_item', label: 'Project Item' } }, widgets: { projectItems: { name: 'projectItems', type: 'childRecordList', label: 'Project Items', defaultValues: {} } } },
+    extensions: { has: () => false, registry: undefined, all: () => [] },
+    width: 120,
+    status: { profile: '' },
+    singleKeys: true,
+    remember: () => undefined, bump: () => undefined, flash: () => undefined, run: (p: Promise<unknown>) => p,
+  }
+  const screen = new RecordScreen(store as never, 'project', '3')
+  for (let i = 0; i < 50 && !(screen.record && screen.widgetPayloads.size); i++) await new Promise((r) => setTimeout(r, 5))
+  screen.width = 120
+  screen.build()
+  return { screen, widgetCalls }
+}
+
+test('a childRecordList widget without an association is a navigable child box: rows take the cursor, scroll, and Enter opens one', async () => {
+  const { screen, widgetCalls } = await widgetChildScreen(10)
+  expect(widgetCalls).toEqual(['projectItems'])
+  const keys = screen.list.rows.map((r) => r.key).filter((k): k is string => Boolean(k?.startsWith('wc:')))
+  expect(keys[0]).toBe('wc:projectItems')
+  expect(keys).toContain('wc:projectItems:0')
+  expect(screen.list.rows.some((r) => r.text.startsWith('Project Items (10) '))).toBe(true)
+  expect(screen.list.rows.some((r) => r.text.includes('rows 1-5 of 10'))).toBe(true)
+  // the parent link column is left out: every row would repeat this record
+  const header = screen.list.rows.find((r) => r.text.includes('Item Name'))!.text
+  expect(header).not.toContain('Project ')
+  const opened: Array<[string, number]> = []
+  screen.openWidgetChild = (name, index) => { opened.push([name, index]) }
+  screen.list.cursor = screen.list.rows.findIndex((r) => r.key === 'wc:projectItems:4')
+  screen.onKey({ name: 'down', sequence: '' })
+  expect(screen.list.current?.key).toBe('wc:projectItems:5')
+  expect(screen.list.rows.some((r) => r.text.includes('rows 2-6 of 10'))).toBe(true)
+  screen.onKey({ name: 'pagedown', sequence: '' })
+  expect(screen.list.rows.some((r) => r.text.includes('rows 6-10 of 10'))).toBe(true)
+  screen.onKey({ name: 'return', sequence: '\r' })
+  expect(opened).toEqual([['projectItems', Number(screen.list.current!.key!.split(':')[2])]])
+})
+
+test('an empty childRecordList widget says so and offers F7 only when the server allows adding', async () => {
+  const yes = await widgetChildScreen(0)
+  expect(yes.screen.list.rows.some((r) => r.text.includes('(none) · F7 adds one'))).toBe(true)
+  yes.screen.list.cursor = yes.screen.list.rows.findIndex((r) => r.key === 'wc:projectItems')
+  expect(yes.screen.fkeys()[7]).toBe('NewChild')
+  const no = await widgetChildScreen(0, { canAddChildRecord: false })
+  expect(no.screen.list.rows.some((r) => /\(none\)\s*$/.test(r.text))).toBe(true)
+  no.screen.list.cursor = no.screen.list.rows.findIndex((r) => r.key === 'wc:projectItems')
+  expect(no.screen.fkeys()[7]).toBeNull()
+})
