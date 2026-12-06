@@ -18,10 +18,14 @@ export interface IndexEntry {
   kind: IndexKind
   name: string
   label: string
+  /** Optional short sidebar label, when distinct from label. */
+  navLabel?: string
+  /** Search aliases (old labels, abbreviations, domain terms). */
+  keywords?: string[]
   /** Labels of the enclosing apps, outermost first (empty for objects outside the app tree). */
   path: string[]
-  /** Lower-cased label, name and path words, precomputed for matching. */
-  readonly haystack: string
+  /** Lower-cased label, name, navLabel, keywords and path words, precomputed for matching. */
+  haystack: string
   readonly labelLower: string
   readonly nameLower: string
   hidden: boolean
@@ -42,12 +46,19 @@ export interface SearchResult {
   total: number
 }
 
-interface TreeNode { type?: string; name?: string; label?: string; children?: TreeNode[] }
+interface TreeNode { type?: string; name?: string; label?: string; navLabel?: string; keywords?: string[]; children?: TreeNode[] }
 
-function entry(kind: IndexKind, name: string, label: string, path: string[], hidden: boolean, inTree: boolean): IndexEntry {
+function buildHaystack(labelLower: string, nameLower: string, path: string[], navLabel?: string, keywords?: string[]): string {
+  const parts = [labelLower, nameLower, path.join(' ').toLowerCase()]
+  if (navLabel) parts.push(navLabel.toLowerCase())
+  if (keywords?.length) parts.push(keywords.join(' ').toLowerCase())
+  return parts.join(' ')
+}
+
+function entry(kind: IndexKind, name: string, label: string, path: string[], hidden: boolean, inTree: boolean, navLabel?: string, keywords?: string[]): IndexEntry {
   const labelLower = label.toLowerCase()
   const nameLower = name.toLowerCase()
-  return { kind, name, label, path, hidden, inTree, labelLower, nameLower, haystack: `${labelLower} ${nameLower} ${path.join(' ').toLowerCase()}` }
+  return { kind, name, label, navLabel, keywords, path, hidden, inTree, labelLower, nameLower, haystack: buildHaystack(labelLower, nameLower, path, navLabel, keywords) }
 }
 
 /** Subsequence match: every character of the needle appears in order. */
@@ -82,12 +93,12 @@ export class MetaDataIndex {
     const walk = (nodes: TreeNode[], path: string[]) => {
       for (const n of nodes) {
         const kind = kinds[String(n.type)]
-        if (kind && n.name) this.add(entry(kind, n.name, n.label ?? n.name, path, false, true))
+        if (kind && n.name) this.add(entry(kind, n.name, n.label ?? n.name, path, false, true, n.navLabel, n.keywords))
         if (n.children?.length) walk(n.children, [...path, n.label ?? n.name ?? ''])
       }
     }
     walk((meta.appTree ?? []) as TreeNode[], [])
-    const maps: Array<[IndexKind, Record<string, { name: string; label?: string; isHidden?: boolean }> | undefined]> = [
+    const maps: Array<[IndexKind, Record<string, { name: string; label?: string; navLabel?: string; keywords?: string[]; isHidden?: boolean }> | undefined]> = [
       ['app', meta.apps as never], ['table', meta.tables as never], ['process', meta.processes as never], ['report', meta.reports as never], ['widget', meta.widgets as never],
     ]
     for (const [kind, map] of maps) {
@@ -95,9 +106,12 @@ export class MetaDataIndex {
         const existing = this.byKey.get(`${kind}:${name}`)
         if (existing) {
           existing.hidden = Boolean(v.isHidden)
+          if (v.navLabel && !existing.navLabel) existing.navLabel = v.navLabel
+          if (v.keywords?.length) existing.keywords = Array.from(new Set([...(existing.keywords ?? []), ...v.keywords]))
+          existing.haystack = buildHaystack(existing.labelLower, existing.nameLower, existing.path, existing.navLabel, existing.keywords)
           continue
         }
-        this.add(entry(kind, name, String(v.label ?? name), [], Boolean(v.isHidden), false))
+        this.add(entry(kind, name, String(v.label ?? name), [], Boolean(v.isHidden), false, v.navLabel, v.keywords))
       }
     }
     for (const e of this.entries) if (!e.hidden) this.counts[e.kind]++
