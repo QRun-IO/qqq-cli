@@ -311,7 +311,7 @@ export class Sidebar implements SidebarLike {
       const rows = list.slice(this.top, this.top + inner).map((e, i) => {
         const sel = this.top + i === this.cursor
         const mark = e.kind === 'process' ? g.process + ' ' : e.kind === 'report' ? g.report + ' ' : e.kind === 'app' ? g.app + ' ' : ''
-        return <Zone key={`${e.kind}:${e.name}`} {...pickRow(() => { this.cursor = this.top + i }, () => this.onKey({ name: 'return', sequence: '' }))}><text flexShrink={0} wrapMode="none" fg={sel && focused ? t.selFg : t.fg} bg={sel ? (focused ? t.selBg : t.selInactiveBg) : undefined}>{pad(` ${mark}${e.label}${e.path.length ? `  ${e.path[e.path.length - 1]}` : ''}`, width - 2)}</text></Zone>
+        return <Zone key={`${e.kind}:${e.name}`} {...pickRow(() => { this.cursor = this.top + i }, () => this.onKey({ name: 'return', sequence: '' }))}><text flexShrink={0} wrapMode="none" fg={sel && focused ? t.selFg : t.fg} bg={sel ? (focused ? t.selBg : t.selInactiveBg) : undefined}>{pad(` ${mark}${sidebarLabel({ type: e.kind.toUpperCase(), name: e.name, label: e.label } as AppTreeNode, this.store.meta)}${e.path.length ? `  ${e.path[e.path.length - 1]}` : ''}`, width - 2)}</text></Zone>
       })
       while (rows.length < inner) rows.push(<text flexShrink={0} wrapMode="none" key={`p${rows.length}`} fg={t.dim}>{pad(rows.length === 0 && !list.length ? ' (no match)' : '', width - 2)}</text>)
       return (
