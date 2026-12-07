@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addRecent, readConfig, upsertProfile } from '@qrun-io/qqq-core'
 import { AREAS, GROUP_LIMIT, type MenuOverlay, areaRows, groupOf, groupRows, searchRows, sectionRows } from '../src/overlays/menu'
+import { SettingsOverlay } from '../src/overlays/settings'
 import { ServersOverlay, serverColumns, serversDialogMetrics, serversDialogWidth } from '../src/overlays/servers'
 import { ServersModel, ago, inputProblem, statusText } from '../src/servers'
 import type { MenuEntry } from '../src/types'
@@ -82,40 +83,52 @@ test('F9: areas, a letter jumps, Enter and ← move between levels, typing searc
   expect(f).toContain('entries · ')
   const menu = h.store.overlays.at(-1) as MenuOverlay
   expect(menu.level).toBe(1)
+  // Settings opens the dedicated SettingsOverlay directly (closing F9); Esc returns to the screen
   await press(h, () => h!.setup.mockInput.typeText('s'))
   expect(menu.visible()[menu.index]!.label).toBe('Settings')
   f = await press(h, () => h!.setup.mockInput.pressEnter())
-  expect(menu.level).toBe(2)
-  expect(f).toContain('Menu ▸ Settings')
-  expect(f).toContain('Theme: ')
+  expect(h.store.overlays.at(-1)).toBeInstanceOf(SettingsOverlay)
+  expect(f).toContain('Appearance')
+  await press(h, () => h!.setup.mockInput.pressEscape())
+  expect(h.store.overlays.length).toBe(0)
+  // Reopen F9 for inline level-2 and Tab cycling (Connection → Help)
+  await press(h, () => h!.setup.mockInput.pressKey(KeyCodes.F9))
+  const menu2 = h.store.overlays.at(-1) as MenuOverlay
+  await press(h, () => h!.setup.mockInput.typeText('c'))
+  await press(h, () => h!.setup.mockInput.typeText('c'))
+  expect(menu2.visible()[menu2.index]!.label).toBe('Connection')
+  f = await press(h, () => h!.setup.mockInput.pressEnter())
+  expect(menu2.level).toBe(2)
+  expect(f).toContain('Menu ▸ Connection')
+  expect(f).toContain('Servers…')
   expect(f).toContain('← or Esc back')
-  // Tab: the next area at level 2
+  // Tab: the next inline area at level 2 (skips Settings which has its own dialog)
   f = await press(h, () => h!.setup.mockInput.pressTab())
   expect(f).toContain('Menu ▸ Help')
   f = await press(h, () => h!.setup.mockInput.pressArrow('left'))
-  expect(menu.level).toBe(1)
-  expect(menu.visible()[menu.index]!.label).toBe('Help')
+  expect(menu2.level).toBe(1)
+  expect(menu2.visible()[menu2.index]!.label).toBe('Help')
   // a letter goes to the first area with it, wherever the cursor is
   await press(h, () => h!.setup.mockInput.pressArrow('up'))
   await press(h, () => h!.setup.mockInput.pressArrow('up'))
-  expect(menu.visible()[menu.index]!.label).toBe('Connection')
+  expect(menu2.visible()[menu2.index]!.label).toBe('Connection')
   // c twice: Context, then Connection
   await press(h, () => h!.setup.mockInput.typeText('c'))
-  expect(menu.visible()[menu.index]!.label).toBe('Context')
+  expect(menu2.visible()[menu2.index]!.label).toBe('Context')
   await press(h, () => h!.setup.mockInput.typeText('c'))
-  expect(menu.visible()[menu.index]!.label).toBe('Connection')
+  expect(menu2.visible()[menu2.index]!.label).toBe('Connection')
   f = await press(h, () => h!.setup.mockInput.pressArrow('right'))
   expect(f).toContain('Servers…')
   expect(f).toContain('Ctrl+O')
   await press(h, () => h!.setup.mockInput.pressEscape())
-  expect(menu.level).toBe(1)
+  expect(menu2.level).toBe(1)
   f = await press(h, () => h!.setup.mockInput.typeText('sign'))
-  expect(menu.searching).toBe(true)
+  expect(menu2.searching).toBe(true)
   expect(f).toContain('Search: ')
   expect(f).toContain('Sign out')
   for (let i = 0; i < 4; i++) f = await press(h, () => h!.setup.mockInput.pressBackspace())
-  expect(menu.searching).toBe(false)
-  expect(menu.level).toBe(1)
+  expect(menu2.searching).toBe(false)
+  expect(menu2.level).toBe(1)
   expect(f).toContain('Connection')
   // Esc at level 1 closes
   await press(h, () => h!.setup.mockInput.pressEscape())

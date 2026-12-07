@@ -235,6 +235,7 @@ export function saverMenuEntries(store: AppStore): MenuEntry[] {
     },
     {
       section: 'Settings', label: `Screen saver burn-in guard: ${current.burnin ? 'on' : 'off'}`, command: 'saver burnin on|off',
+      detail: 'drifts elements to prevent burn-in',
       run: () => store.open(new ChoiceOverlay<boolean>(store, 'Move every element of the screen saver so nothing burns in', [
         { label: 'On: everything drifts', value: true }, { label: 'Off: fixed layout', value: false },
       ], (v) => {
@@ -243,7 +244,7 @@ export function saverMenuEntries(store: AppStore): MenuEntry[] {
       }, 'Enter chooses', current.burnin ? 0 : 1)),
     },
     {
-      section: 'Settings', label: `Screen saver dim: ${current.dimMinutes ? `after ${current.dimMinutes} min` : 'off'}`, command: 'saver dim <minutes|off>',
+      section: 'Settings', label: `Screen saver dim: ${current.dimMinutes ? `${current.dimMinutes} min` : 'off'}`, command: 'saver dim <minutes|off>',
       run: () => store.open(new ChoiceOverlay<number>(store, 'Dim the screen saver after', DIM_CHOICES.map((n) => ({ label: n ? `${n} minutes` : 'never', value: n })), (n) => {
         writeSaverSettings({ dimMinutes: n })
         store.flash(n ? `screen saver dims after ${n} min (saved)` : 'screen saver dimming off (saved)')
