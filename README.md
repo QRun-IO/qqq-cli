@@ -219,6 +219,22 @@ qqq ui --brand Makers4                                    # the name the UI show
   Servers dialog's profile form), else the name the binary was started as when it is not `qqq`. A copy or
   link of the binary named `makers4` opens the UI with no arguments, on the profile named `makers4` when
   there is one. CLI equivalents keep `qqq`.
+- **Loading progress**: a screen that loads many parts (a record: its definition, the record, each child
+  list and widget section, tags, collaboration) shows each part's progress and time. Settings (F9) >
+  Loading progress picks a dialog in the middle of the screen (default; Esc hides it and the status line
+  keeps the progress), a bar on the status line, or off; it shows only when the page is slow (default:
+  over 750 ms) or always. `:loading dialog|bar|off`, `:loading always`, `:loading slow 1.5s`; saved in the
+  config's `ui.loading`, and `QQQ_UI_LOADING` (e.g. `off` or `bar always`) overrides it for one run.
+- **Editing**: Ctrl+E (or `i`) edits a grid cell in place; every save first checks whether someone else
+  changed the record and asks; Ctrl+Z (`:undo`, `:undo list`) undoes your last saved change.
+- **Live**: open grids and records follow changes made elsewhere (`:live on|off`); finished jobs and new
+  comments become notifications (F9 > Work > Notifications; `:notify desktop|bell|off`).
+- **Tabs and sessions**: Ctrl+T, Ctrl+W, Ctrl+PgUp/PgDn (`:tab`); `O` opens a record in a new tab. The
+  tabs come back on the next start (`--fresh` skips it once, `:restore off`).
+- **Keys**: `keys.json` in the config folder remaps keys or binds them to `:` commands (`:keys`,
+  `:keys edit`). **Screen readers**: `--screen-reader` or `:reader on`.
+- **Files**: `o` on a file field or attachment views it (images in kitty, WezTerm, Ghostty and iTerm2;
+  text in a viewer; the rest in the default app).
 
 - **Home** is the landing screen: greeting and connection, counts, recently viewed records, quick actions,
   application cards, your work (jobs, alerts) and the instance's home widgets. F10, Reset comes back here.

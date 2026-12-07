@@ -24,6 +24,7 @@ import { isShutdownNoise, quietShutdownNoise } from './exit'
 import { legacyProfile } from './keys/fkeys'
 import { installFKeyRewrite } from './keys/stdin-rewrite'
 import { theme } from './theme'
+import { viewerPorts } from './viewer/ports'
 
 const args = parseArgs(process.argv.slice(2))
 if (args.check === 'full') {
@@ -136,6 +137,16 @@ store.applyMouse = (on) => {
 }
 store.applyMouse(store.settings.mouse)
 
+// Notifications (notify.ts): the bell and OSC 9 go out through the renderer's ordered output, between
+// frames (process.stdout.write is captured by the renderer in the alternate screen, and a direct fd
+// write could land in the middle of a frame). The window's focus is what the terminal reports.
+store.notifications.write = (text) => {
+  const session = (renderer as unknown as { nativeSession?: { write?: (bytes: Uint8Array) => boolean } }).nativeSession
+  session?.write?.(new TextEncoder().encode(text))
+}
+renderer.on('focus', () => { store.notifications.focused = true })
+renderer.on('blur', () => { store.notifications.focused = false })
+
 store.editExternal = async (text: string) => {
   const dir = mkdtempSync(join(tmpdir(), 'qqq-edit-'))
   const file = join(dir, 'value.txt')
@@ -160,6 +171,33 @@ store.editExternal = async (text: string) => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  }
+}
+
+// View on an image: the same suspend and resume as the editor, but the terminal is drawn on directly
+// (viewer/images.ts builds the escape sequences) and one key brings the UI back
+viewerPorts.fullScreen = async (content, after) => {
+  await renderer.suspend()
+  try {
+    await new Promise<void>((resolve) => process.stdout.write(content, () => resolve()))
+    await new Promise<void>((resolve) => {
+      const stdin = process.stdin
+      const wasRaw = stdin.isRaw
+      const onData = () => {
+        stdin.off('data', onData)
+        try { stdin.setRawMode?.(wasRaw) } catch { /* not a terminal */ }
+        resolve()
+      }
+      try { stdin.setRawMode?.(true) } catch { /* not a terminal */ }
+      stdin.resume()
+      // keys typed while the picture was still being sent do not count
+      setTimeout(() => stdin.on('data', onData), 150)
+    })
+    process.stdout.write(after)
+  } finally {
+    fkeyRewrite.quiet()
+    await renderer.resume()
+    fkeyRewrite.quiet()
   }
 }
 

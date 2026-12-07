@@ -12,7 +12,7 @@ import { openReport } from './report'
 import { ChoiceOverlay } from '../overlays/basic'
 import type { AppStore } from '../store'
 import { glyphs, theme } from '../theme'
-import type { FKeyLabels, MenuEntry, Overlay, Screen } from '../types'
+import type { FKeyLabels, MenuEntry, Overlay, RestoreTarget, Screen } from '../types'
 import { errorText, num, pad } from '../util/text'
 import { blockLines, prefixLine } from '../widgets'
 import { followLine } from '../links'
@@ -53,6 +53,10 @@ export class AppHomeScreen implements Screen {
 
   title(): string {
     return this.app?.label ?? this.appName
+  }
+
+  restoreTarget(): RestoreTarget {
+    return { kind: 'app', name: this.appName }
   }
 
   helpTopic() {

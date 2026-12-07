@@ -104,3 +104,5 @@ export function hitTest<T extends Zone & { seq?: number }>(zones: T[], x: number
 
 /** The lock screen's layer: above every dialog, and global zones are off. */
 export const LOCK_LAYER = 10_000
+/** The loading dialog's layer while it is up and no other dialog is open: clicks do not reach the screen under it. */
+export const LOADING_LAYER = 500

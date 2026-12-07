@@ -9,8 +9,12 @@ import { resolveBrand, setBrand } from './brand'
 import { probeServer, readConfig, readTheme, writeTheme, defaultSecretStore, type SecretStore } from '@qrun-io/qqq-core'
 import { PICK_HINT, SPLASH_MIN_MS, planBoot, splashEnabled, type BootPlan } from './boot-plan'
 import { installCommands } from './commands'
+import { installSession, restoreSession, skipRestoreOnce } from './session'
+import { installTabs } from './tabs'
 import { readMouse } from './mouse/settings'
+import { readScreenReader } from './reader'
 import { readFKeyBar } from './keys/shift-bank'
+import { readLoadSettings } from './loading'
 import { ProfileFormOverlay, ServersOverlay } from './overlays/servers'
 import { ServersModel } from './servers'
 import { SignInScreen, type SignInDeps } from './screens/signin'
@@ -29,6 +33,10 @@ export interface CliArgs {
   mouse?: boolean
   /** --splash / --no-splash for this run; unset: the Splash setting (ui.splash, on by default). */
   splash?: boolean
+  /** --screen-reader / --no-screen-reader, QQQ_SCREEN_READER=1 for this run; unset: the saved Screen reader mode (ui.screenReader, off by default). */
+  screenReader?: boolean
+  /** --fresh: do not reopen the last session on this run (the Reopen last session setting stays). */
+  fresh?: boolean
   /** --brand: the name the TUI shows for itself (brand.ts); unset: QQQ_BRAND, the profile's, the launch name, qqq. */
   brand?: string
   check: 'startup' | 'full' | 'off'
@@ -36,7 +44,7 @@ export interface CliArgs {
 }
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliArgs {
-  const out: CliArgs = { ascii: env.QQQ_UI_ASCII === '1', linear: env.QQQ_UI_LINEAR === '1', check: 'startup', route: [] }
+  const out: CliArgs = { ascii: env.QQQ_UI_ASCII === '1', linear: env.QQQ_UI_LINEAR === '1', ...(env.QQQ_SCREEN_READER === '1' ? { screenReader: true } : {}), check: 'startup', route: [] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === '--') {
@@ -52,8 +60,11 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     else if (a === '--linear') out.linear = true
     else if (a === '--mouse') out.mouse = true
     else if (a === '--no-mouse') out.mouse = false
+    else if (a === '--screen-reader') out.screenReader = true
+    else if (a === '--no-screen-reader') out.screenReader = false
     else if (a === '--splash') out.splash = true
     else if (a === '--no-splash') out.splash = false
+    else if (a === '--fresh') out.fresh = true
     else if (a === '--check') out.check = 'full'
     else if (a === '--no-check') out.check = 'off'
     else out.route.push(a)
@@ -72,6 +83,8 @@ export interface BootOptions {
   splash?: boolean
   /** The splash's minimum display time; unset: 600 ms with timers (a real run), else none. */
   splashMinMs?: number
+  /** Saves and restores the session (tabs and screens); unset: with timers, as a real run (off in tests, which share a state directory). */
+  session?: boolean
   /** Prints a line once the terminal is restored (the picker closed without a choice). */
   hint?: (text: string) => void
 }
@@ -91,11 +104,17 @@ export function boot(options: BootOptions): AppStore {
   }
   setBrand(resolveBrand({ flag: args.brand, profile: target?.name }))
   const theme = (args.theme && THEMES[args.theme] ? args.theme : undefined) ?? readTheme(target?.name) ?? DEFAULT_THEME
-  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, mouse: args.mouse ?? readMouse(), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar() }, quit: options.quit, build: options.build, target, timers: options.timers })
+  // screen-reader mode takes linear and ASCII for the run (store.linear, theme) and the mouse off unless --mouse says otherwise
+  const reader = args.screenReader ?? readScreenReader()
+  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, screenReader: reader, mouse: args.mouse ?? (reader ? false : readMouse()), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar(), loading: readLoadSettings() }, quit: options.quit, build: options.build, target, timers: options.timers })
   let secrets: SecretStore | undefined
   const secretsFn = options.secrets ?? (() => (secrets ??= defaultSecretStore()))
   setSecretStoreFactory(secretsFn)
   installCommands(store)
+  installTabs(store)
+  const session = options.session ?? Boolean(options.timers)
+  if (session) installSession(store)
+  if (args.fresh) skipRestoreOnce(store)
   store.sidebarFactory = (s) => new Sidebar(s)
   const deps: SignInDeps = {
     secrets: secretsFn,
@@ -109,7 +128,7 @@ export function boot(options: BootOptions): AppStore {
         const route = args.route
         args.route = []
         void s.commands().run(route.join(' ').replace(/^(\S+ \S+ \S+ )(.+)$/, (m) => m) && routeLine(route))
-      }
+      } else if (session) void restoreSession(s)
     },
   }
   store.signInDeps = deps

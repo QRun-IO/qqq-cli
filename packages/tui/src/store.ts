@@ -10,18 +10,25 @@
  * focused pane (sidebar or screen), then the global fallbacks (Esc back, Tab, `:`).
  */
 
-import { openRealtimeStream } from '@qrun-io/qqq-ui-api-client'
+import { openRealtimeStream, type RealtimeMessage } from '@qrun-io/qqq-ui-api-client'
 import { History, MetaDataIndex, addRecent, currentCredential, readIdleMinutes, type MetaDataDocument, type RecentItem } from '@qrun-io/qqq-core'
 import { TUI_CHANNEL, TuiClient, type VersionInfo } from './client'
 import { charOf, isPrintable, normalizeKeypad, type Key } from './keys'
 import { bankKey, legacyProfile, shiftNumber, type LegacyProfile } from './keys/fkeys'
+import { ignoredNote, keyId, loadUserKeys, type UserKeys } from './keys/user-keys'
+import { readMouse } from './mouse/settings'
+import { describeFocus, readerMode, setReaderMode } from './reader'
 import { ChoiceOverlay, ConfirmOverlay, CliCommandOverlay, MessageOverlay } from './overlays/basic'
+import { undoLast, type UndoEntry } from './edit-guard'
 import { Extensions } from './extensions'
+import { DEFAULT_LOAD_SETTINGS, loadDisplay, type LoadSettings } from './loading'
 import { PrintTracker, printScreen } from './printing'
 import { collaborationPresence, presenceSource, setPresenceSource } from './presence'
 import { realtimeEvents } from './saver/model'
+import { LiveHub, readLiveUpdates } from './live'
+import { Notifications, readNotifyMode, type JobInfo, type NotifyMode } from './notify'
 import { setAscii, setTheme, theme } from './theme'
-import type { FKeyLabels, Overlay, Screen } from './types'
+import type { FKeyLabels, Overlay, RestoreTarget, Screen } from './types'
 import { errorText } from './util/text'
 import { SQL_EXTENSION, hideRunnerApps } from './sql/apps'
 import { AssistantPanel, SIDE_MIN_WIDTH, sideWidth } from './assistant/panel'
@@ -40,6 +47,17 @@ export interface Settings {
   copyCli?: boolean
   /** The F-key bar: one row, two rows (primary and Shift), or auto (two from 30 lines); keys/shift-bank.ts. */
   fkeyBar?: 'one' | 'two' | 'auto'
+  /**
+   * Screen-reader mode (reader.ts): linear layout and ASCII glyphs for the run (the saved values of
+   * `linear` and `ascii` are not changed), no animation, the real cursor on the focused row.
+   */
+  screenReader?: boolean
+  /** How a screen's load shows (ui.loading): a dialog, a status-line bar or nothing, optionally only when slow. */
+  loading?: LoadSettings
+  /** Open grids and records follow changes from the realtime stream (ui.liveUpdates; default on). */
+  liveUpdates?: boolean
+  /** What a notification does in the terminal: bell, desktop (OSC 9 and bell) or nothing (ui.notifications; default desktop). */
+  notifications?: NotifyMode
 }
 
 export interface Status {
@@ -80,8 +98,32 @@ export interface StoreOptions {
 
 type Listener = () => void
 
+/** One navigation stack. A tab restored from the last session is built when first shown (`pending`). */
+export interface Tab {
+  routes: Screen[]
+  /** The saved stack of a restored tab that has not been opened yet (session.ts). */
+  pending?: RestoreTarget[]
+}
+
+/** At most this many tabs. */
+export const MAX_TABS = 9
+
 export class AppStore {
-  routes: Screen[] = []
+  /**
+   * The tabs: each is its own navigation stack and exactly one is active. `routes` and `screen` are
+   * the active tab's stack and its top, so everything that pushes, pops or reads the stack works on
+   * the tab in front without knowing tabs exist; switching tabs just changes which array they see.
+   */
+  tabs: Tab[] = [{ routes: [] }]
+  activeTab = 0
+  get routes(): Screen[] {
+    return this.tabs[this.activeTab]!.routes
+  }
+
+  set routes(value: Screen[]) {
+    this.tabs[this.activeTab]!.routes = value
+  }
+
   overlays: Overlay[] = []
   /** Help-authoring mode (:helpkeys): F1 shows every help slot's key. */
   helpKeys = false
@@ -109,6 +151,8 @@ export class AppStore {
   lock?: Overlay
   readonly history = new History('commands')
   readonly filterHistory = new History('filters')
+  /** The last saved changes of this session (edit-guard.ts), oldest first; Ctrl+Z and :undo take the newest. */
+  undoStack: UndoEntry[] = []
   lastMenuSection = 0
   lastInput = Date.now()
   sidebarFactory?: (store: AppStore) => SidebarLike
@@ -128,8 +172,18 @@ export class AppStore {
   /** One-row bar: the Shift row is shown instead of the primary row until this time (after a Shift+F press). */
   shiftRowUntil = 0
   private shiftRowTimer?: ReturnType<typeof setTimeout>
+  /** What the open screens follow on the realtime stream (live.ts). */
+  readonly live = new LiveHub()
+  /** The in-app notification list and how it reaches the terminal (notify.ts). */
+  readonly notifications = new Notifications(this)
+  /** A stream of realtime messages to use instead of the server's (tests). */
+  streamSource?: (signal: AbortSignal) => AsyncIterable<RealtimeMessage>
+  /** When this client last wrote each record (`table:pk`), to tell its own change events from others'. */
+  private ownWrites = new Map<string, number>()
   private listeners = new Set<Listener>()
   private timers: Array<ReturnType<typeof setInterval>> = []
+  /** Timers run (the clock, the ping; screens' repaint while loading); off in tests. */
+  readonly liveTimers: boolean
   private streamAbort?: AbortController
   private readonly quitImpl: () => void
   private paintQueued = false
@@ -139,11 +193,18 @@ export class AppStore {
     this.quitImpl = options.quit
     this.target = options.target
     setTheme(options.settings.theme)
-    setAscii(options.settings.ascii)
+    this.settings.liveUpdates ??= readLiveUpdates()
+    this.settings.notifications ??= readNotifyMode()
+    this.live.setEnabled(this.settings.liveUpdates)
+    this.notifications.mode = this.settings.notifications
+    this.live.sender = (connectionId, add, remove) => this.client!.call('updateRealtimeSubscriptions', { json: { connectionId, add, remove } })
+    setReaderMode(Boolean(options.settings.screenReader))
+    setAscii(options.settings.ascii || Boolean(options.settings.screenReader))
     this.status = {
       server: options.target?.server ?? '', profile: options.target?.name ?? '', user: '', auth: '', apiVersion: '…', pingMs: null,
-      stream: 'off', lastEvent: 'no events yet', jobs: 'n/a', build: options.build ?? 'dev', clock: clock(),
+      stream: 'off', lastEvent: 'no events yet', jobs: 'n/a', build: options.build ?? 'dev', clock: clock(readerMode()),
     }
+    this.liveTimers = Boolean(options.timers)
     this.printTracker = new PrintTracker(this, 1000, Boolean(options.timers))
     if (options.timers) this.startClock()
   }
@@ -154,11 +215,24 @@ export class AppStore {
   private startClock(): void {
     if (this.clockTimer) return
     this.clockTimer = setInterval(() => {
-      this.status.clock = clock()
+      this.status.clock = clock(readerMode())
       this.checkIdle()
       this.bump()
-    }, 1000)
+    }, this.clockIntervalMs)
     this.timers.push(this.clockTimer)
+  }
+
+  /** The clock repaints every second; in screen-reader mode once a minute (each repaint is something to announce). */
+  get clockIntervalMs(): number {
+    return readerMode() ? 60_000 : 1000
+  }
+
+  private restartClock(): void {
+    if (!this.clockTimer) return
+    clearInterval(this.clockTimer)
+    this.timers = this.timers.filter((t) => t !== this.clockTimer)
+    this.clockTimer = undefined
+    this.startClock()
   }
 
   // ---- rendering ----
@@ -175,6 +249,8 @@ export class AppStore {
     queueMicrotask(() => {
       this.paintQueued = false
       this.syncPresence()
+      this.announceFocus()
+      this.onNavigate?.()
       for (const l of this.listeners) l()
     })
   }
@@ -183,12 +259,74 @@ export class AppStore {
     return this.routes[this.routes.length - 1]
   }
 
+  /**
+   * Puts a tab in front. The tab being left keeps its screens and their state untouched; the one
+   * entered resumes its top screen (a record reloads, so it is fresh after a time in the background).
+   * Presence follows on the next repaint (syncPresence), so only the tab in front holds a lease.
+   */
+  selectTab(index: number): void {
+    if (index < 0 || index >= this.tabs.length || index === this.activeTab) return
+    this.closeNavOverlays()
+    this.activeTab = index
+    this.focus = 'content'
+    this.tabEntered?.(this.tabs[index]!)
+    this.screen?.resume?.()
+    this.bump()
+  }
+
+  /** Adds a tab (in front) with the given stack; the caller checks MAX_TABS. */
+  addTab(routes: Screen[] = [], pending?: RestoreTarget[]): void {
+    this.closeNavOverlays()
+    this.tabs.push({ routes, ...(pending ? { pending } : {}) })
+    this.activeTab = this.tabs.length - 1
+    this.focus = 'content'
+    this.bump()
+  }
+
+  /** Removes a tab and disposes its screens; the neighbour on the left (or the first) comes to the front. */
+  removeTab(index: number): void {
+    if (this.tabs.length <= 1 || index < 0 || index >= this.tabs.length) return
+    this.closeNavOverlays()
+    const [gone] = this.tabs.splice(index, 1)
+    for (const s of gone!.routes) s.dispose?.()
+    if (index === this.activeTab) {
+      this.activeTab = Math.max(0, index - 1)
+      this.tabEntered?.(this.tabs[this.activeTab]!)
+      this.screen?.resume?.()
+    } else if (index < this.activeTab) this.activeTab--
+    this.focus = 'content'
+    this.bump()
+  }
+
+  /** Drops every tab but a single empty one (the server was switched or the user signed out). */
+  clearTabs(): void {
+    for (const t of this.tabs) for (const s of t.routes) s.dispose?.()
+    this.tabs = [{ routes: [] }]
+    this.activeTab = 0
+  }
+
+  /** Builds a restored tab's stack when it comes to the front (set by session.ts). */
+  tabEntered?: (tab: Tab) => void
+  /** Tab keys (Ctrl+T, Ctrl+W, Ctrl+PageUp/PageDown, Alt+Left/Right); set by tabs.ts. True when the key was used. */
+  tabKeys?: (key: Key, phase: 'before' | 'after') => boolean
+  /** Called on every repaint: lets session.ts notice a changed set of screens (debounced save). */
+  onNavigate?: () => void
+  /** Runs first when quitting (session.ts saves the session). */
+  onQuit?: () => void
+  /** Runs when the store is disposed (session.ts drops its pending save). */
+  onDispose?: () => void
+
   get singleKeys(): boolean {
     return this.settings.singleKeys
   }
 
+  /** The linear layout: the setting, or screen-reader mode (which does not change the saved setting). */
+  get linear(): boolean {
+    return this.settings.linear || Boolean(this.settings.screenReader)
+  }
+
   get showSidebar(): boolean {
-    return !this.settings.linear && this.width >= 100 && Boolean(this.meta) && Boolean(this.sidebar)
+    return !this.linear &&this.width >= 100 && Boolean(this.meta) && Boolean(this.sidebar)
   }
 
   // ---- navigation ----
@@ -235,7 +373,7 @@ export class AppStore {
   back(): void {
     this.closeNavOverlays()
     if (this.routes.length <= 1) {
-      if (!this.settings.linear && this.sidebar && this.showSidebar) this.focus = 'sidebar'
+      if (!this.linear && this.sidebar && this.showSidebar) this.focus = 'sidebar'
       this.bump()
       return
     }
@@ -323,6 +461,12 @@ export class AppStore {
   }
 
   /** A short note in the status area that fades on its own. */
+  /** How the current screen's load shows now (Settings > Loading progress): dialog, status-line bar, or nothing. */
+  loadingDisplay(now: number = Date.now()): 'modal' | 'bar' | undefined {
+    if (this.focus !== 'content' && this.focus !== 'sidebar') return undefined
+    return loadDisplay(this.screen?.loadProgress?.(), this.settings.loading ?? DEFAULT_LOAD_SETTINGS, now)
+  }
+
   flash(text: string, kind: 'info' | 'error' = 'info'): void {
     this.flashText = { text, kind, at: Date.now() }
     this.bump()
@@ -378,12 +522,60 @@ export class AppStore {
     if (digit !== undefined && (raw.meta || raw.ctrl) && !(raw.ctrl && raw.meta)) key = { name: `f${digit === '0' ? 10 : digit}`, sequence: '' }
     // Shift+F1…F12 (any terminal's form, keys/fkeys.ts) are the Shift bank: shift+f1…shift+f12
     key = bankKey(key, this.fkeyProfile)
+    // the user's key bindings (keys.json): a remap acts as the other key, anywhere
+    const bound = this.userKeys.lookup.get(keyId(key) ?? '')
+    if (bound?.action.kind === 'key') key = bound.action.key
+    const flash = this.flashText
     try {
-      this.dispatch(key)
+      if (bound?.action.kind === 'command' && this.commandKeysAllowed()) void this.commands().run(bound.action.line)
+      else this.dispatch(key)
     } catch (e) {
       this.error(e)
     }
+    this.announceFocus(flash, true)
     this.bump()
+  }
+
+  /** keys.json as read at start (`:keys reload` reads it again). */
+  userKeys: UserKeys = loadUserKeys()
+  /** The "entries ignored" line, shown once after sign-in (a reload shows it at once). */
+  private userKeysNote? = ignoredNote(this.userKeys)
+
+  reloadUserKeys(): UserKeys {
+    this.userKeys = loadUserKeys()
+    this.userKeysNote = undefined
+    this.bump()
+    return this.userKeys
+  }
+
+  /** A command binding fires only where typing is safe: no lock, no dialog, no text field or assistant question line. */
+  private commandKeysAllowed(): boolean {
+    if (this.lock || this.overlays.length) return false
+    if (this.focus === 'assistant' && this.assistantOpen) return false
+    return !(this.screen?.capturesText?.() ?? false)
+  }
+
+  /**
+   * Screen-reader mode: a focus change writes a short description of the focused item to the status
+   * line. Called after every key (`before` is the flash from before it: one this key produced, an error
+   * or a saved note, is not replaced) and on every repaint (rows that arrive after the screen opened;
+   * only a description of ours or no message at all is replaced).
+   */
+  private lastFocus?: string
+  private announcement?: AppStore['flashText']
+  private announceFocus(before?: AppStore['flashText'], afterKey = false): void {
+    if (!readerMode() || this.lock || this.overlays.length || this.focus !== 'content') return
+    let focus: ReturnType<typeof describeFocus>
+    try {
+      focus = describeFocus(this.screen)
+    } catch {
+      return
+    }
+    if (!focus || focus.id === this.lastFocus) return
+    if (afterKey ? this.flashText !== before : Boolean(this.flashText) && this.flashText !== this.announcement) return
+    this.lastFocus = focus.id
+    this.flash(focus.text)
+    this.announcement = this.flashText
   }
 
   /** Bracketed paste: to the top dialog, else the screen, when it takes text. */
@@ -409,6 +601,17 @@ export class AppStore {
       top.onKey(key)
       return
     }
+    // the loading dialog is modal: Esc hides it (the status line keeps the progress), F10 still quits,
+    // and the tab keys still work (another tab is not the page that is loading)
+    if (this.loadingDisplay() === 'modal') {
+      if (this.tabKeys?.(key, 'before') || this.tabKeys?.(key, 'after')) return
+      if (key.name === 'escape') {
+        this.screen!.loadProgress!()!.dismissed = true
+      } else if (key.name === 'f10') this.requestQuit()
+      return
+    }
+    // Ctrl+PageUp/PageDown and Alt+Left/Right switch tabs before any screen sees them (grids use those keys unmodified)
+    if (this.tabKeys?.(key, 'before')) return
     const screen = this.screen
     if (this.focus === 'content' && screen?.claimsKey?.(key) && screen.onKey(key)) return
     // Ctrl+P prints what you see on every screen; Print Screen too when the terminal passes it on
@@ -425,6 +628,9 @@ export class AppStore {
     if (key.ctrl && key.name === 'k') return this.commands().palette()
     if (key.name === 'f9') return this.commands().menu()
     if (key.ctrl && key.name === 'o') return this.commands().servers()
+    // Ctrl+Z undoes the last saved change (not while a text field has the keys)
+    if (key.ctrl && key.name === 'z' && !screen?.capturesText?.()) return undoLast(this)
+    if (key.ctrl && key.name === 'r') return this.reloadMetadata()
     if (key.name === 'f10') return this.requestQuit()
     // F12 shows and hides the Assistant panel (Ctrl+G where the terminal or the OS takes F12); F11 is reserved
     if (key.name === 'f12' || (key.ctrl && key.name === 'g')) return this.toggleAssistant()
@@ -439,6 +645,8 @@ export class AppStore {
       return
     }
     const typing = screen?.capturesText?.() ?? false
+    // Ctrl+T and Ctrl+W come after the screen: a text field's Ctrl+W (delete word) and a form's Ctrl+T win
+    if (!typing && this.tabKeys?.(key, 'after')) return
     switch (key.name) {
       case 'escape':
         if (this.focus === 'sidebar') this.focus = 'content'
@@ -499,10 +707,13 @@ export class AppStore {
 
   /** Warns about unsaved forms or running processes before `then`. */
   private guard(what: 'quit' | 'reset', then: () => void): void {
-    const dirty = this.routes.some((s) => s.dirty?.())
-    const busy = this.routes.some((s) => s.busy?.())
+    // quitting ends every tab; a reset only touches the one in front
+    const all = what === 'quit' ? this.tabs.flatMap((t) => t.routes) : this.routes
+    const dirty = all.some((s) => s.dirty?.())
+    const busy = all.some((s) => s.busy?.())
     if (!dirty && !busy) return then()
-    const warn = dirty ? 'A form has unsaved changes that will be lost.' : 'A process is still running; it continues on the server.'
+    const where = what === 'quit' && this.tabs.length > 1 ? ' (in some tab)' : ''
+    const warn = dirty ? `A form has unsaved changes${where} that will be lost.` : `A process is still running${where}; it continues on the server.`
     this.confirm(`${warn} ${what === 'quit' ? 'Quit' : 'Reset'} anyway?`, then)
   }
 
@@ -528,21 +739,25 @@ export class AppStore {
   }
 
   quit(): void {
+    this.onQuit?.()
     this.dispose()
     this.quitImpl()
   }
 
   dispose(): void {
+    this.onDispose?.()
     for (const t of this.timers) clearInterval(t)
     this.timers = []
     if (this.shiftRowTimer) clearTimeout(this.shiftRowTimer)
     this.shiftRowTimer = undefined
     this.clockTimer = undefined
     this.streamAbort?.abort()
+    this.live.setConnection(undefined)
+    this.notifications.reset()
     setPresenceSource(undefined)
     this.printTracker.dispose()
     this.assistant?.dispose()
-    for (const s of this.routes) s.dispose?.()
+    for (const t of this.tabs) for (const s of t.routes) s.dispose?.()
   }
 
   // ---- connection ----
@@ -550,7 +765,13 @@ export class AppStore {
   /** Called after a sign-in: loads version and metadata, starts ping, jobs and the realtime stream. */
   async connect(client: TuiClient, options: { timers?: boolean } = {}): Promise<void> {
     this.client = client
+    client.onWrite = (table, pk) => this.noteWrite(table, pk)
     this.status.server = client.server
+    // a read that hit connection trouble is being sent again: say so, and mark the parts still loading
+    client.onRetry = ({ attempt, max }) => {
+      this.flash(`connection trouble · retrying (${attempt}/${max})…`)
+      this.screen?.loadProgress?.()?.retrying(attempt, max)
+    }
     const refresh = this.refreshMetaOnConnect
     this.refreshMetaOnConnect = false
     const [version, meta] = await Promise.all([client.version(), client.metaData(refresh)])
@@ -569,6 +790,10 @@ export class AppStore {
       this.timers.push(setInterval(() => this.loadJobs(), 15000))
       this.startStream()
     }
+    if (this.userKeysNote) {
+      this.flash(this.userKeysNote, 'error')
+      this.userKeysNote = undefined
+    }
     this.bump()
   }
 
@@ -579,15 +804,19 @@ export class AppStore {
       this.status.jobs = 'n/a'
       return
     }
-    client.data<{ activeCount?: number; jobs?: unknown[] }>('listJobs', { query: { scope: 'mine', state: 'active' } })
-      .then((r) => { this.status.jobs = String(r.activeCount ?? r.jobs?.length ?? 0) })
+    client.data<{ activeCount?: number; jobs?: JobInfo[] }>('listJobs', { query: { scope: 'mine', state: 'active' } })
+      .then((r) => {
+        this.status.jobs = String(r.activeCount ?? r.jobs?.length ?? 0)
+        // a job that left the active list is a notification (the stream may not be there to say so)
+        this.notifications.pollJobs(r.jobs ?? [], () => client.data<{ jobs?: JobInfo[] }>('listJobs', { query: { scope: 'mine', state: 'recent' } }).then((x) => x.jobs ?? []))
+      })
       .catch(() => { this.status.jobs = 'n/a' })
       .finally(() => this.bump())
   }
 
   /** The realtime stream: state in the footer, last event, reconnect with backoff, heartbeat timeout. */
-  private startStream(): void {
-    if (!(this.version?.features ?? []).includes('realtime') || !this.client || !this.target) {
+  startStream(): void {
+    if ((!this.streamSource && !(this.version?.features ?? []).includes('realtime')) || !this.client || !this.target) {
       this.status.stream = 'n/a'
       return
     }
@@ -600,7 +829,7 @@ export class AppStore {
         this.status.stream = this.status.stream === 'off' ? 'connecting' : 'reconnecting'
         this.bump()
         try {
-          const credential = await currentCredential({ store: storeFor(), target, clientChannel: TUI_CHANNEL })
+          const credential = this.streamSource ? { cookie: undefined, bearer: undefined } : await currentCredential({ store: storeFor(), target, clientChannel: TUI_CHANNEL })
           let heartbeat = 30_000
           let last = Date.now()
           const watchdog = setInterval(() => { if (Date.now() - last > heartbeat * 2) inner.abort() }, 5000)
@@ -608,14 +837,19 @@ export class AppStore {
           const onAbort = () => inner.abort()
           abort.signal.addEventListener('abort', onAbort, { once: true })
           try {
-            for await (const message of openRealtimeStream({ baseUrl: target.server, clientChannel: TUI_CHANNEL, signal: inner.signal, headers: credential.cookie ? { Cookie: credential.cookie } : undefined, token: () => credential.bearer })) {
+            for await (const message of this.streamSource ? this.streamSource(inner.signal) : openRealtimeStream({ baseUrl: target.server, clientChannel: TUI_CHANNEL, signal: inner.signal, headers: credential.cookie ? { Cookie: credential.cookie } : undefined, token: () => credential.bearer })) {
               last = Date.now()
               delay = 1000
               this.status.stream = 'connected'
-              if (message.event === 'hello') heartbeat = Number((message.data as { heartbeatSeconds?: number })?.heartbeatSeconds ?? 30) * 1000
-              else {
+              if (message.event === 'hello') {
+                const hello = (message.data ?? {}) as { heartbeatSeconds?: number; connectionId?: string }
+                heartbeat = Number(hello.heartbeatSeconds ?? 30) * 1000
+                // a new connection: the screens' channels are subscribed on it again
+                this.live.setConnection(hello.connectionId)
+              } else {
                 this.status.lastEvent = `${message.event} @ ${clock()}`
                 realtimeEvents.note()
+                this.onStreamEvent(message.event, message.data)
               }
               this.onRealtime?.(message.event, message.data)
               this.bump()
@@ -639,6 +873,53 @@ export class AppStore {
       }
     }
     void loop()
+  }
+
+  /** One realtime event (not hello): the open screens, the notifications, and the server's metadata. */
+  private onStreamEvent(event: string, data: unknown): void {
+    try {
+      this.live.dispatch(event, data)
+      this.notifications.onEvent(event, data)
+      if (event === 'metadata.changed') this.flash("the server's metadata changed · Ctrl+R reloads")
+    } catch {
+      // a screen's failure must not end the stream
+    }
+  }
+
+  /** Reloads the server's metadata (Ctrl+R, F9 > Connection > Refresh metadata). */
+  reloadMetadata(): void {
+    const client = this.client
+    if (!client) return
+    this.run(client.metaData(true), (m) => { this.setMeta(m); client.clearCaches(); this.flash('metadata refreshed') })
+  }
+
+  /** Records that this client just wrote a record (the client calls this on update and delete). */
+  noteWrite(table: string, pk: unknown): void {
+    const now = Date.now()
+    for (const [k, at] of this.ownWrites) if (now - at > 10_000) this.ownWrites.delete(k)
+    this.ownWrites.set(`${table}:${String(pk)}`, now)
+  }
+
+  /** Whether a name or id is the signed-in user's. */
+  isSelf(who: string | undefined): boolean {
+    if (!who) return false
+    const w = who.trim().toLowerCase()
+    return [this.status.userId, this.status.user].some((x) => Boolean(x) && x!.trim().toLowerCase() === w)
+  }
+
+  /**
+   * Whether a record.changed event is this client's own save: the event names the signed-in user,
+   * or (the server may name the user differently, or not at all) this client wrote that record
+   * within the last 3 seconds.
+   */
+  isOwnChange(table: string, pk: unknown, changedBy?: string): boolean {
+    return this.isSelf(changedBy) || this.wroteRecently(table, pk)
+  }
+
+  /** Whether this client saved that record within the last 3 seconds. */
+  wroteRecently(table: string, pk: unknown): boolean {
+    const at = this.ownWrites.get(`${table}:${String(pk)}`)
+    return at !== undefined && Date.now() - at < 3000
   }
 
   /** Realtime events for the presence and extension hooks. */
@@ -679,7 +960,23 @@ export class AppStore {
 
   setAscii(ascii: boolean): void {
     this.settings.ascii = ascii
-    setAscii(ascii)
+    setAscii(ascii || Boolean(this.settings.screenReader))
+    this.bump()
+  }
+
+  /**
+   * Screen-reader mode on or off for this run (reader.ts). The linear layout and ASCII glyphs follow it
+   * without changing their own settings; the mouse goes off while it is on and comes back as saved.
+   */
+  setScreenReader(on: boolean): void {
+    this.settings.screenReader = on
+    setReaderMode(on)
+    setAscii(this.settings.ascii || on)
+    this.setMouse(on ? false : readMouse())
+    this.status.clock = clock(on)
+    this.restartClock()
+    if (!this.showSidebar && this.focus === 'sidebar') this.focus = 'content'
+    this.lastFocus = undefined
     this.bump()
   }
 
@@ -718,6 +1015,19 @@ export class AppStore {
       return { n: k, label: k === 8 && shown === null ? 'Print' : shown, global: label }
     })
     if (this.width >= FKEY_WIDE) keys.push({ n: 11, label: null, global: '' }, { n: 12, label: this.extensions.has('assistant') ? 'Ask' : null, global: 'Ask' })
+    // a remapped F-key (keys.json "f11": "f12") shows what it now does: the label of the key it acts as
+    const base = keys.map((k) => ({ ...k }))
+    for (const b of this.userKeys.bindings) {
+      if (b.action.kind !== 'key') continue
+      const from = /^f(\d+)$/.exec(b.chord)
+      const to = /^f(\d+)$/.exec(b.action.to)
+      const slot = from && keys.find((k) => k.n === Number(from[1]))
+      const target = to && base.find((k) => k.n === Number(to[1]))
+      if (slot && target) {
+        slot.label = target.label
+        slot.global = target.global
+      }
+    }
     return keys
   }
 
@@ -726,7 +1036,8 @@ export class AppStore {
   }
 
   private checkIdle(): void {
-    if (this.lock || !this.client) return
+    // the saver is an animation: a screen reader would announce every frame (`:lock` still locks)
+    if (this.lock || !this.client || readerMode()) return
     let minutes = 0
     try {
       minutes = readIdleMinutes()
@@ -768,6 +1079,8 @@ function storeFor() {
   return secretStoreFactory()
 }
 
-export function clock(): string {
-  return new Date().toLocaleTimeString('en-GB')
+/** The time of day; without seconds in screen-reader mode, where it changes once a minute. */
+export function clock(minutes = false): string {
+  const t = new Date().toLocaleTimeString('en-GB')
+  return minutes ? t.slice(0, 5) : t
 }

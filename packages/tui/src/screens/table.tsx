@@ -22,12 +22,17 @@ import { GridViewSettingsOverlay } from '../overlays/view-settings'
 import { GridMouse } from '../mouse/grid'
 import { Zone } from '../mouse/zone'
 import type { AppStore } from '../store'
+import { readerMode } from '../reader'
 import { glyphs, theme } from '../theme'
-import type { FKeyLabels, MenuEntry, Overlay, Screen } from '../types'
+import type { FKeyLabels, MenuEntry, Overlay, RestoreTarget, Screen } from '../types'
+import { openInNewTab } from '../tabs'
 import { cellWidth, errorText, fieldCell, num, pad, padLeft, shellQuote, trunc, hintLine } from '../util/text'
 import { Panel } from './list'
+import { LoadProgress } from '../loading'
 import { startBulk, type BulkKind } from './bulk'
+import { CellEdit, cellRefusal } from './grid-edit'
 import { changeEvent, history, queryCommand, tableEvent } from '../history/record'
+import { liveTiming, staleForTable, tableChannel, type LiveData } from '../live'
 
 export interface GridColumn {
   name: string
@@ -138,17 +143,29 @@ export class TableScreen implements Screen {
   /** The column layout, frozen while paging, sorting, filtering and stepping. */
   private frozen?: { key: string; fromEmpty: boolean; cols: GridColumn[] }
   private gridMouse?: GridMouse
+  /** The cell being edited in place (i, Ctrl+E), when there is one. */
+  edit?: CellEdit
+  /** Live updates (live.ts): something changed on the server; the page refreshes after a short debounce. */
+  stale = false
+  private liveOff?: () => void
+  private liveTimer?: ReturnType<typeof setTimeout>
+  private lastLiveRefresh = 0
 
   constructor(private store: AppStore, readonly tableName: string, filter?: QueryFilter, options: { index?: number; openFilter?: boolean } = {}) {
     this.id = `table:${tableName}:${Date.now()}`
+    this.liveOff = store.live?.listen([tableChannel(tableName)], (event, data) => this.onLive(event, data))
     this.filter = { criteria: [], booleanOperator: 'AND', ...(filter ?? {}) }
     if (this.filter.orderBys?.[0]) this.sort = { field: this.filter.orderBys[0].fieldName, asc: this.filter.orderBys[0].isAscending }
     delete this.filter.orderBys
     this.view = readViewSettings(`table:${tableName}`)
     const savedSort = this.view.sort as { field: string; asc: boolean } | undefined
     if (!this.sort && savedSort) this.sort = savedSort
-    store.run(store.client!.tableMeta(tableName), (meta) => {
+    const initial = this.startProgress()
+    const metaLoad = initial.track('Table definition', store.client!.tableMeta(tableName))
+    metaLoad.catch(() => initial.close())
+    store.run(metaLoad, (meta) => {
       this.meta = meta
+      initial.title = meta.label
       this.joins = exposedJoins(meta as never, store.meta?.tables as never)
       const joined = withJoinFields(meta as never, this.joins) as unknown as TableMetaData
       for (const j of this.joins) for (const [n, f] of Object.entries(j.tableMeta.fields as Record<string, FieldMetaData>)) {
@@ -156,8 +173,11 @@ export class TableScreen implements Screen {
         if (q) q.label = `${j.label}: ${f.label}`
       }
       this.fullMeta = joined
-      if (usesVariants(meta as never)) return this.chooseVariant(options.index ?? 0)
-      this.newCursor(options.index ?? 0)
+      if (usesVariants(meta as never)) {
+        initial.close()
+        return this.chooseVariant(options.index ?? 0)
+      }
+      this.newCursor(options.index ?? 0, initial)
       this.store.remember({ kind: 'table', table: tableName, label: meta.label })
       // F6 on a record's child list: the grid of all its children, the filter dialog open over it
       if (options.openFilter) this.filterDialog()
@@ -170,6 +190,13 @@ export class TableScreen implements Screen {
 
   presenceScope(): string {
     return `table:${this.tableName}`
+  }
+
+  /** The table with its filter and sort (not the page, selection or quick search). */
+  restoreTarget(): RestoreTarget {
+    const f = this.filter
+    const hasFilter = f.criteria.length > 0 || Boolean(f.subFilters?.length)
+    return { kind: 'table', table: this.tableName, ...(hasFilter ? { filter: { criteria: f.criteria, booleanOperator: f.booleanOperator, ...(f.subFilters?.length ? { subFilters: f.subFilters } : {}) } } : {}), ...(this.sort ? { sort: this.sort } : {}) }
   }
 
   helpTopic() {
@@ -348,7 +375,77 @@ export class TableScreen implements Screen {
     })
   }
 
-  newCursor(index = 0): void {
+  /**
+   * Edits the cell under the cursor in place (the form's editor for the field, drawn in the cell).
+   * A cell that cannot be edited says why; `quiet` (carrying on from the cell before) says nothing.
+   */
+  startEdit(quiet = false): void {
+    if (!this.meta || !this.cursor) return
+    const field = this.fields()[this.colCursor]
+    const why = cellRefusal(this.meta, field)
+    if (why) return quiet ? undefined : this.store.flash(why, 'error')
+    const rec = this.currentRecord
+    const key = this.keyOf(rec)
+    if (!rec || key === undefined) return quiet ? undefined : this.store.flash('no record under the cursor')
+    this.edit = new CellEdit(this.store, this, key, rec, field!)
+    this.edit.begin()
+  }
+
+  /** A row after a save: the server's returned values and display values (else what was sent), without reloading the page. */
+  applySaved(key: string, record: QueryRecord | undefined, sent: Record<string, unknown>, display: Record<string, string>): void {
+    const row = this.rows.find((r) => this.keyOf(r) === key)
+    if (!row) return
+    row.values = { ...row.values, ...sent, ...(record?.values ?? {}) }
+    row.displayValues = { ...(row.displayValues ?? {}), ...display, ...(record?.displayValues ?? {}) }
+    if (record?.recordLabel) row.recordLabel = record.recordLabel
+  }
+
+  paste(text: string): void {
+    this.edit?.paste(text)
+  }
+
+  capturesText(): boolean {
+    return Boolean(this.edit)
+  }
+
+  claimsKey(key: Key): boolean {
+    return this.edit?.claimsKey(key) ?? false
+  }
+
+  /** The current load's parts (the table definition, the page of records, the count). */
+  progress?: LoadProgress
+  /** What the cursor's requests are called while `load` starts them (see `partFetch`). */
+  private partLabels?: { progress: LoadProgress; query: string; count: string }
+
+  loadProgress(): LoadProgress | undefined {
+    return this.progress
+  }
+
+  private startProgress(): LoadProgress {
+    this.progress?.cancel()
+    const progress = new LoadProgress(this.tableName, () => { if (this.progress === progress) this.store.bump() }, Date.now, { tick: this.store.liveTimers ? 100 : undefined })
+    this.progress = progress
+    return progress
+  }
+
+  /**
+   * The cursor's fetch: while `load` starts the page and count requests, each becomes a part of the
+   * load's progress. The cursor is shared with record views stepping through the result; their requests
+   * start outside `load` and pass through untouched.
+   */
+  private partFetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const base = this.store.client!.fetch
+    const labels = this.partLabels
+    if (!labels) return base(input, init)
+    const path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url).pathname
+    const label = path.endsWith('/query') ? labels.query : path.endsWith('/count') ? labels.count : undefined
+    if (!label) return base(input, init)
+    const end = labels.progress.begin(label)
+    return base(input, init).then((r) => { end(r.ok ? undefined : new Error(`HTTP ${r.status}`)); return r }, (e: unknown) => { end(e ?? 'failed'); throw e })
+  }) as typeof fetch
+
+  newCursor(index = 0, progress?: LoadProgress): void {
+    this.edit = undefined
     if (!this.meta) return
     if (usesVariants(this.meta as never) && !this.variant) return
     // joins the columns, filter and sort need (exposed joins), selected when a column shows them
@@ -358,23 +455,76 @@ export class TableScreen implements Screen {
     } catch (e) {
       this.error = errorText(e)
     }
-    this.cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.store.client!.fetch, table: this.tableName, filter: this.fullFilter(), pageSize: this.pageSize, primaryKeyField: this.meta.primaryKeyField, index, query: this.variant ? { tableVariant: variantParam(this.variant) } : undefined, joins: plan.joins, includeDistinct: plan.includeDistinct })
+    this.cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.partFetch, table: this.tableName, filter: this.fullFilter(), pageSize: this.pageSize, primaryKeyField: this.meta.primaryKeyField, index, query: this.variant ? { tableVariant: variantParam(this.variant) } : undefined, joins: plan.joins, includeDistinct: plan.includeDistinct })
     this.rowsPage = -1
-    this.load()
+    this.load(false, undefined, progress)
   }
 
-  /** Loads the page holding the cursor's index (ignores stale answers). */
-  load(refresh = false): void {
+  /** A realtime event: a change to this table marks the grid stale and refreshes it soon (at most once per `liveTiming.gap`). */
+  onLive(event: string, data: LiveData): void {
+    if (!staleForTable(event, data, this.tableName)) return
+    this.stale = true
+    this.scheduleLive()
+  }
+
+  private scheduleLive(delay?: number): void {
+    if (this.liveTimer) return
+    const wait = delay ?? Math.max(liveTiming.debounce, this.lastLiveRefresh + liveTiming.gap - Date.now())
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = undefined
+      this.liveRefresh()
+    }, wait)
+    ;(this.liveTimer as { unref?: () => void }).unref?.()
+  }
+
+  /** Refreshes the page when the user is not in the middle of something; the cursor stays on its record when it is still on the page. */
+  private liveRefresh(): void {
+    if (!this.stale) return
+    // under another screen: resume() reloads when this one is on top again
+    if (this.store.screen !== this) return
+    if (!this.cursor) {
+      this.stale = false
+      return
+    }
+    if (this.store.overlays.length || this.store.lock || this.loading) return this.scheduleLive(liveTiming.debounce)
+    this.stale = false
+    this.lastLiveRefresh = Date.now()
+    const key = this.keyOf(this.currentRecord)
+    this.cursor.invalidate()
+    this.load(true, key)
+  }
+
+  dispose(): void {
+    this.progress?.cancel()
+    this.liveOff?.()
+    this.liveOff = undefined
+    if (this.liveTimer) clearTimeout(this.liveTimer)
+    this.liveTimer = undefined
+  }
+
+  /** Loads the page holding the cursor's index (ignores stale answers); `keepKey`: the cursor follows that record when it is still on the page. */
+  load(refresh = false, keepKey?: string, continuing?: LoadProgress): void {
     const cursor = this.cursor
     if (!cursor) return
     const page = cursor.pageOf(cursor.index)
     const gen = ++this.generation
     this.loading = true
     const started = performance.now()
-    cursor.page(page, { refresh }).then((records) => {
+    // one LoadProgress per load (the first continues the table definition's); each request is a part
+    const progress = continuing ?? this.startProgress()
+    const from = page * cursor.pageSize + 1
+    this.partLabels = { progress, query: `Records ${num(from)}-${num(from + cursor.pageSize - 1)}`, count: 'Count' }
+    const request = cursor.page(page, { refresh })
+    this.partLabels = undefined
+    progress.close()
+    request.then((records) => {
       if (gen !== this.generation) return
       this.rows = records
       this.rowsPage = page
+      if (keepKey !== undefined) {
+        const at = records.findIndex((r) => this.keyOf(r) === keepKey)
+        if (at >= 0) cursor.index = page * cursor.pageSize + at
+      }
       this.loading = false
       this.error = undefined
       this.fetchMs = performance.now() - started
@@ -411,9 +561,19 @@ export class TableScreen implements Screen {
     return names.map((n) => meta.fields[n]!)
   }
 
+  /** Screen-reader mode: what the status line says when the cursor moves (`row 3 of 25: SO-1001, Acme, Open`). */
+  describeFocus(): string | undefined {
+    const record = this.currentRecord
+    const c = this.cursor
+    if (!record || !c) return undefined
+    const cells = this.fields().map((f) => fieldCell(record, f)).filter((v) => v !== '')
+    return `row ${num(c.index + 1)} of ${c.total === undefined ? '?' : num(c.total)}: ${cells.join(', ') || 'empty'}`
+  }
+
   moveTo(index: number): void {
     const c = this.cursor
     if (!c) return
+    this.edit = undefined
     const max = Math.max(0, (c.total ?? 1) - 1)
     c.index = Math.max(0, Math.min(max, index))
     if (c.pageOf(c.index) !== this.rowsPage) this.load()
@@ -422,11 +582,13 @@ export class TableScreen implements Screen {
   resume(): void {
     // back from a record or form: the cursor may have moved (next/previous) or records changed
     this.view = readViewSettings(`table:${this.tableName}`)
+    this.stale = false
     this.cursor?.invalidate()
     this.load(true)
   }
 
   refresh(): void {
+    this.stale = false
     if (this.meta && usesVariants(this.meta as never) && !this.variant) return this.chooseVariant(0)
     this.cursor?.invalidate()
     this.load(true)
@@ -447,6 +609,14 @@ export class TableScreen implements Screen {
     const key = this.keyOf(rec)
     if (key === undefined || !this.cursor) return this.store.flash('no record under the cursor')
     openRecord(this.store, this.tableName, key, { cursor: this.cursor, label: rec?.recordLabel, tableVariant: variantParam(this.variant) })
+  }
+
+  /** The record under the cursor in a new tab (on Home, so Esc there goes Home); no cursor is shared with this grid. */
+  openCurrentInNewTab(): void {
+    const rec = this.currentRecord
+    const key = this.keyOf(rec)
+    if (key === undefined) return this.store.flash('no record under the cursor')
+    openInNewTab(this.store, () => openRecord(this.store, this.tableName, key, { label: rec?.recordLabel, tableVariant: variantParam(this.variant) }))
   }
 
   deleteCurrent(): void {
@@ -661,6 +831,7 @@ export class TableScreen implements Screen {
       const ch = charOf(key)
       return key.name !== 'escape' && key.name !== 'tab' && !key.name.startsWith('f') && ch !== ':' && ch !== '/' && ch !== '?' && ch !== '.'
     }
+    if (this.edit) return this.edit.onKey(key)
     const ch = charOf(key)
     const single = this.store.singleKeys
     switch (key.name) {
@@ -708,8 +879,13 @@ export class TableScreen implements Screen {
       this.selectionMenu()
       return true
     }
+    if (key.ctrl && key.name === 'e') {
+      this.startEdit()
+      return true
+    }
     if (!single) return false
     switch (ch) {
+      case 'i': this.startEdit(); return true
       case 's': {
         const field = this.fields()[this.colCursor]?.name
         if (!field) return true
@@ -721,6 +897,7 @@ export class TableScreen implements Screen {
       case 'n': openForm(this.store, this.tableName, { mode: 'create' }); return true
       case 'r': this.refresh(); return true
       case 'g': this.gotoKey(); return true
+      case 'O': this.openCurrentInNewTab(); return true
       case 'x': this.exportDialog(); return true
       case 'b': this.bulkActions(); return true
       case 'a': actionsOverlay(this.store, this); return true
@@ -762,7 +939,9 @@ export class TableScreen implements Screen {
   menu(): MenuEntry[] {
     const out: MenuEntry[] = [
       { section: 'Context', label: 'View the record under the cursor', key: 'F3 Enter', run: () => this.openCurrent() },
+      { section: 'Context', label: 'Open the record under the cursor in a new tab', key: 'O', run: () => this.openCurrentInNewTab() },
       { section: 'Context', label: 'Edit the record under the cursor', key: 'F4', run: () => this.onKey({ name: 'f4', sequence: '' }) },
+      { section: 'Context', label: `Edit the cell in place: ${this.fields()[this.colCursor]?.label ?? ''}`, key: 'i Ctrl+E', detail: 'Enter saves, Tab next cell, Esc cancels', run: () => this.startEdit() },
       { section: 'Context', label: `New ${this.title()}`, key: 'F7 n', run: () => openForm(this.store, this.tableName, { mode: 'create' }) },
       { section: 'Context', label: 'Delete the record under the cursor', key: 'F8', run: () => this.deleteCurrent() },
       { section: 'Context', label: 'Filter and sort', key: 'F6 f', command: 'filter', run: () => this.filterDialog() },
@@ -866,7 +1045,25 @@ export class TableScreen implements Screen {
       const marked = this.selection.has(key)
       const text = (marked ? g.mark + ' ' : '  ') + shown.map((c) => (c.numeric ? padLeft(fieldCell(r, c), c.width) : pad(fieldCell(r, c), c.width))).join(' ')
       const bg = sel ? (focused ? t.selBg : t.selInactiveBg) : zebra && i % 2 === 1 ? t.zebraBg : undefined
-      lines.push(<Zone key={`r${i}`} {...mouse.row(i, shown, cols)}><text flexShrink={0} wrapMode="none" fg={sel ? (focused ? t.selFg : t.fg) : marked ? t.markFg : t.fg} bg={bg}>{pad(text, inner)}</text></Zone>)
+      const editAt = sel && this.edit && this.edit.rowKey === key ? shown.findIndex((c) => c.name === this.edit!.column) : -1
+      if (editAt >= 0) {
+        // the cell being edited: the editor in the cell's place, the rest of the row as drawn
+        const cellText = (c: (typeof shown)[number]) => (c.numeric ? padLeft(fieldCell(r, c), c.width) : pad(fieldCell(r, c), c.width))
+        const before = (marked ? g.mark + ' ' : '  ') + shown.slice(0, editAt).map((c) => cellText(c) + ' ').join('')
+        const after = shown.slice(editAt + 1).map((c) => ' ' + cellText(c)).join('')
+        lines.push(
+          <Zone key={`r${i}`} cursor={sel && focused && readerMode()} {...mouse.row(i, shown, cols)}>
+            <box flexDirection="row" height={1}>
+              <text flexShrink={0} wrapMode="none" fg={t.fg} bg={bg}>{before}</text>
+              {this.edit!.cell(shown[editAt]!.width)}
+              <text flexShrink={0} wrapMode="none" fg={t.fg} bg={bg}>{pad(after, Math.max(0, inner - cellWidth(before) - shown[editAt]!.width))}</text>
+            </box>
+          </Zone>,
+        )
+        if (comfortable) lines.push(<text flexShrink={0} wrapMode="none" key={`s${i}`}>{pad('', inner)}</text>)
+        return
+      }
+      lines.push(<Zone key={`r${i}`} cursor={sel && focused && readerMode()} {...mouse.row(i, shown, cols)}><text flexShrink={0} wrapMode="none" fg={sel ? (focused ? t.selFg : t.fg) : marked ? t.markFg : t.fg} bg={bg}>{pad(text, inner)}</text></Zone>)
       if (comfortable) lines.push(<text flexShrink={0} wrapMode="none" key={`s${i}`}>{pad('', inner)}</text>)
     })
     const used = lines.length - 1 - (headerRule ? 1 : 0)
@@ -882,7 +1079,9 @@ export class TableScreen implements Screen {
     const colField = this.fields()[this.colCursor] as { label?: string; helpContents?: unknown } | undefined
     const colHelp = colField ? helpEntryText(selectHelpContent(colField.helpContents, ['QUERY_SCREEN', 'READ_SCREENS', 'ALL_SCREENS'])) : ''
     const filterText = `${printFilter(this.filter) || 'no filter'}${this.quick ? ` · quick "${this.quick}"` : ''}${this.variant ? ` · ${variantLabel(this.meta as never)} ${this.variant.name ?? this.variant.id}` : ''}${colHelp ? ` · ${colField!.label}: ${colHelp}` : ''}`
-    lines.push(<text flexShrink={0} wrapMode="none" key="f" fg={t.dim}>{pad(` ${filterText}`, inner)}</text>)
+    // while a cell is edited this line says how (or why the save was refused)
+    if (this.edit) lines.push(<text flexShrink={0} wrapMode="none" key="f" fg={this.edit.error ? t.err : t.acc2}>{hintLine(` ${this.edit.statusText()}`, inner)}</text>)
+    else lines.push(<text flexShrink={0} wrapMode="none" key="f" fg={t.dim}>{pad(` ${filterText}`, inner)}</text>)
     const status = c ? `${c.total === undefined ? '…' : num(c.total)} ${c.distinct !== undefined ? `rows (${num(c.distinct)} distinct)` : 'records'} · row ${num(c.index + 1)} · page ${this.rowsPage + 1}/${c.pageCount}${this.sort ? ` · sort ${this.sort.field} ${this.sort.asc ? 'asc' : 'desc'}` : ''} · col ${this.colCursor + 1}/${cols.length}${this.fetchMs !== undefined ? ` · ${this.fetchMs.toFixed(0)} ms` : ''}${this.loading ? ' · loading' : ''}` : 'loading…'
     const hint = this.store.singleKeys ? ' · a actions · s sort · f filter · q search · S stats · v view · x export · Space select' : ''
     lines.push(<text flexShrink={0} wrapMode="none" key="s" fg={t.dim}>{hintLine(`${status}${hint}`, inner)}</text>)

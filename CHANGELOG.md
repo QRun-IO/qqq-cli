@@ -5,6 +5,30 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
+Minor release making `qqq ui` a full working environment: editing in the grid with a conflict check and undo, live updates and notifications, tabs and session restore, your own key bindings, a screen-reader mode, file and image viewing, and loading progress with automatic retries. Packages: `@qrun-io/qqq-cli` 1.2.0 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **Edit in the grid:** Ctrl+E (or `i`) edits the cell under the cursor with the form's editor for that field. Enter saves, Tab and Shift+Tab save and move across, ↑↓ save and move rows, Esc cancels. A cell that cannot be edited (key, server-set, joined, file, no edit permission) says why.
+- **Conflict check on every save:** an edit (form, grid or undo) re-reads the record first. If someone changed it since you started, a dialog lists their changes and offers Save mine anyway (only your fields), Reload or Cancel.
+- **Undo:** Ctrl+Z or `:undo` undoes your last saved change (asking first if the field changed again on the server). `:undo list` or F9 > Work > Undo history picks any of the last 20. Creates, deletes, bulk edits and processes are not undoable.
+- **Live updates:** open grids and records follow changes made elsewhere through the realtime stream. A record reloads and says `Changed by <who> just now`; a grid refreshes within about a second (at most every 2 s) and keeps the cursor on its record; a form being edited is never reloaded, it shows a notice instead. `:live on|off`.
+- **Notifications:** finished, failed or cancelled jobs and new comments are listed in F9 > Work > Notifications (`:notifications`), and sent to the terminal as a desktop notification (OSC 9) or a bell while the window is not focused. `:notify desktop|bell|off`. Ctrl+R reloads the server's metadata.
+- **Tabs:** Ctrl+T opens a tab, Ctrl+W closes it, Ctrl+PgUp/PgDn or Alt+←/→ switch (`:tab N`, or a click on the tab strip). `O` (Shift+o) opens the record under the cursor in a new tab.
+- **Reopen the last session:** the tabs and their screens (home, apps, grids with their filter and sort, records) come back on the next start with the same profile. `--fresh` skips it once; `:restore off` turns it off. A record that no longer exists is skipped with a note.
+- **Your own keys:** `keys.json` in the config folder remaps keys (`"f11": "f12"`) or binds them to commands (`"ctrl+e": ":export"`). `:keys`, `:keys reload`, `:keys edit`; F1 lists your bindings. Command bindings need a modifier and never fire while you type.
+- **Screen-reader mode:** `:reader on`, `--screen-reader` or `QQQ_SCREEN_READER=1`: linear layout and ASCII for the run, no animation, a once-a-minute clock, mouse off, the terminal's cursor on the focused row, and each focus change written to the status line (`row 3 of 25: SO-1001, Acme, Open`).
+- **View files and images:** `o` on a file field or attachment (or F9 > View) shows it instead of saving it: images full screen in kitty, WezTerm, Ghostty and iTerm2 (`:images auto|kitty|iterm|off`), JSON, CSV, XML, Markdown and logs in a scrollable viewer, everything else in the default app.
+- **Loading progress for grids and processes** (table definition, the page of records, the count; process definition and steps), and **automatic retries** of reads on connection trouble or 502/503/504 (3 retries, `connection trouble · retrying (2/3)…`). Writes are never retried.
+- `bun run test:perf` in packages/tui: performance guards for large grids, records, search and the sidebar (also part of the normal test run).
+- **Loading progress in `qqq ui`:** a record shows the progress of each part it loads (definition, record, each child list and widget section, tags, collaboration), with times and failures, as a dialog in the middle of the screen, a bar on the status line, or not at all (Settings > Loading progress, `:loading dialog|bar|off`). By default it shows only when the page takes over 750 ms (`:loading always`, `:loading slow 1.5s`). Esc hides the dialog for that load and the status line keeps the progress. Saved in `ui.loading`; `QQQ_UI_LOADING` overrides it for one run.
+
+### Changed
+
+- A record loads its child tables' definitions together instead of one after another.
+
 ## [1.1.4] - 2026-12-06
 
 Patch release making a record's child lists in `qqq ui` lead to all of their records. Packages: `@qrun-io/qqq-cli` 1.1.4 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

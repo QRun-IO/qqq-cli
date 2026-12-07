@@ -16,6 +16,7 @@ import type { MouseDispatcher, RawMouse } from './dispatch'
 import { wheelAsKeys } from './keys'
 import type { Rect } from './hit'
 import type { ZoneHandlers } from './registry'
+import { addCursorAnchor } from '../reader'
 
 interface Ctx {
   dispatcher?: MouseDispatcher
@@ -57,6 +58,8 @@ function rectOf(node: Measurable | null): Rect | undefined {
 export interface ZoneProps extends ZoneHandlers {
   /** Live while a dialog is open too (the F-key bar). */
   global?: boolean
+  /** Screen-reader mode: the terminal cursor rests at the start of this element (the focused row; reader.ts). */
+  cursor?: boolean
   /** Exactly one host element (`<text>`, `<box>`), which keeps its own layout. */
   children: ReactNode
 }
@@ -68,7 +71,9 @@ export function Zone(props: ZoneProps) {
   handlers.current = props
   const { dispatcher, layer, depth } = ctx
   const global = Boolean(props.global)
+  const anchored = Boolean(props.cursor)
   useLayoutEffect(() => dispatcher?.registry.add({ layer, depth, global, rect: () => rectOf(node.current), handlers: () => handlers.current }), [dispatcher, layer, depth, global])
+  useLayoutEffect(() => (anchored ? addCursorAnchor(() => rectOf(node.current)) : undefined), [anchored])
   const inner = useMemo(() => ({ ...ctx, depth: depth + 1 }), [ctx, depth])
   const theirsRef = useRef<Ref<unknown> | undefined>(undefined)
   const ref = useCallback((value: Measurable | null) => {
