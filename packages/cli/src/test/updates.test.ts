@@ -4,11 +4,14 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import {
   CLI_VERSION,
   bundledReleaseNotes,
@@ -21,11 +24,13 @@ import {
   isNewerVersion,
   parseChangelog,
   parseRemoteRelease,
-  runCli,
   updateCheckEnabled,
   upgradeCommandFor,
   writeUpdateCheckEnabled,
 } from '../program.js'
+
+const execFileAsync = promisify(execFile)
+const mainJs = join(dirname(fileURLToPath(import.meta.url)), '..', 'main.js')
 
 test('compareSemver and isNewerVersion order finals and prereleases properly', () => {
   assert.ok(compareSemver('1.3.0', '1.2.0') > 0)
@@ -206,32 +211,18 @@ test('CLI commands `qqq update` and `qqq changelog` run cleanly', async () => {
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   const addr = server.address() as { port: number }
-  const prevCache = process.env.QQQ_CACHE_DIR
-  process.env.QQQ_CACHE_DIR = dir
+  const env = { ...process.env, QQQ_CACHE_DIR: dir, QQQ_NO_UPDATE_CHECK: '1' }
   try {
-    let out = ''
-    let err = ''
-    const code = await runCli(['update', '--json', '--url', `http://127.0.0.1:${addr.port}/latest`], {
-      stdout: (t) => { out += t },
-      stderr: (t) => { err += t },
-    })
-    assert.equal(code, 0, err)
-    const json = JSON.parse(out) as { updateAvailable: boolean; latest: string; current: string }
+    const r1 = await execFileAsync(process.execPath, [mainJs, 'update', '--json', '--url', `http://127.0.0.1:${addr.port}/latest`], { env })
+    const json = JSON.parse(r1.stdout) as { updateAvailable: boolean; latest: string; current: string }
     assert.equal(json.current, CLI_VERSION)
     assert.equal(json.latest, '9.5.0')
     assert.equal(json.updateAvailable, true)
 
-    let notesOut = ''
-    const code2 = await runCli(['changelog', '1.2.0'], {
-      stdout: (t) => { notesOut += t },
-      stderr: () => undefined,
-    })
-    assert.equal(code2, 0)
-    assert.match(notesOut, /qqq 1\.2\.0/)
-    assert.match(notesOut, /Edit in the grid/)
+    const r2 = await execFileAsync(process.execPath, [mainJs, 'changelog', '1.2.0', '-O', 'text'], { env })
+    assert.match(r2.stdout, /qqq 1\.2\.0/)
+    assert.match(r2.stdout, /Edit in the grid/)
   } finally {
-    if (prevCache === undefined) delete process.env.QQQ_CACHE_DIR
-    else process.env.QQQ_CACHE_DIR = prevCache
     server.close()
     rmSync(dir, { recursive: true, force: true })
   }
