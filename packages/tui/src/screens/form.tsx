@@ -18,6 +18,7 @@ import { replaceWithRecord } from '../nav'
 import { EditorLine } from '../overlays/basic'
 import { PickerOverlay } from '../overlays/picker'
 import type { AppStore } from '../store'
+import { readerMode } from '../reader'
 import { glyphs, theme } from '../theme'
 import type { FKeyLabels, Screen } from '../types'
 import { errorText, pad, trunc, hintLine } from '../util/text'
@@ -26,6 +27,8 @@ import { committedText, DateEditor, dateProblem, storedTextOf } from '../control
 import { DateFieldLine, dateEditorFor, dateFieldHelp, handleDateFieldKey, opensPicker } from '../controls/date-picker'
 import { orderedSections } from './record'
 import { changeEvent, history } from '../history/record'
+import { guardedSave } from '../edit-guard'
+import { aboutRecord, recordChannel, type LiveData } from '../live'
 
 const TEXT_TYPES = new Set(['STRING', 'TEXT', 'HTML', 'PASSWORD', 'INTEGER', 'LONG', 'DECIMAL', 'DATE', 'DATE_TIME', 'TIME', 'BLOB'])
 
@@ -110,6 +113,17 @@ export class FormEditor {
 
   get current(): string | undefined {
     return this.names[this.index]
+  }
+
+  /** Screen-reader mode: what the status line says when the field changes (`Name (required): Acme, field 2 of 9`). */
+  describeFocus(): { id: string; text: string } | undefined {
+    const name = this.current
+    const f = name ? this.session.fields[name] : undefined
+    if (!name || !f) return undefined
+    const ed = this.editors.get(name)
+    const raw = ed ? ed.value : this.session.displayValues[name] ?? textOf(this.session.values[name])
+    const note = [this.isReadOnly(name) ? 'not editable' : f.isRequired || f.validation?.required ? 'required' : '', this.session.errors[name] ? `error: ${this.session.errors[name]}` : ''].filter(Boolean).join(', ')
+    return { id: `${name}:${this.index}`, text: `${f.label}${note ? ` (${note})` : ''}: ${f.type === 'PASSWORD' ? 'hidden' : raw || 'empty'}, field ${this.index + 1} of ${this.names.length}` }
   }
 
   /** A field shown with its value that takes no input and is never sent: not editable, or marked read-only by the owner. */
@@ -422,7 +436,7 @@ export class FormEditor {
       const fieldHelp = idx === this.index ? helpEntryText(selectHelpContent(f.helpContents, ['INSERT_SCREEN', 'EDIT_SCREEN', 'WRITE_SCREENS', 'ALL_SCREENS'])) : ''
       const msg = error ? `! ${error}` : readOnly ? (missing ? '' : 'not editable') : state.disabledBecause ? state.disabledBecause : fieldHelp ? fieldHelp : idx === this.index ? (isFileField(f) ? 'Enter chooses a file · Backspace clears' : this.session.hasChoices(name) ? 'Enter or type to choose · Backspace clears' : ed instanceof DateEditor ? dateFieldHelp(ed) : hintFor(f)) : ''
       return (
-        <Zone key={name} {...pickRow(() => { if (!readOnly && idx !== this.index) this.move(idx - this.index) }, !readOnly && (this.session.hasChoices(name) || isFileField(f) || f.type === 'BOOLEAN') ? () => this.onKey({ name: 'space', sequence: ' ' }) : undefined)}>
+        <Zone key={name} cursor={sel && readerMode()} {...pickRow(() => { if (!readOnly && idx !== this.index) this.move(idx - this.index) }, !readOnly && (this.session.hasChoices(name) || isFileField(f) || f.type === 'BOOLEAN') ? () => this.onKey({ name: 'space', sequence: ' ' }) : undefined)}>
         <box flexDirection="row" height={1}>
           <text flexShrink={0} wrapMode="none" fg={sel ? t.acc2 : disabled ? t.dim : t.fg}>{`${sel ? g.pointer : ' '}${bulk}${pad(f.label, labelWidth - 1)}${required} `}</text>
           {editor}
@@ -459,10 +473,33 @@ export class FormScreen implements Screen {
   editor?: FormEditor
   error?: string
   originals: FieldValues = {}
+  /** The display values the record had when it was loaded (for the conflict check's wording). */
+  originalDisplay: Record<string, string> = {}
+  /** Live updates: someone else changed or deleted the record being edited. The form is never reloaded under the user. */
+  liveNotice?: string
+  private liveOff?: () => void
 
   constructor(private store: AppStore, readonly tableName: string, readonly options: FormOptions) {
     this.id = `form:${tableName}:${options.mode}:${Date.now()}`
+    if (options.mode === 'edit' && options.primaryKey !== undefined) {
+      const pk = String(options.primaryKey)
+      this.liveOff = store.live?.listen([recordChannel(tableName, pk)], (event, data) => this.onLive(event, data, pk))
+    }
     store.run(this.init())
+  }
+
+  /** Tells that the record changed (the save then checks for a conflict) or was deleted; nothing else moves. */
+  onLive(event: string, data: LiveData, pk: string): void {
+    if (!aboutRecord(data, this.tableName, pk)) return
+    if (event === 'record.deleted') this.liveNotice = 'Deleted by someone else · saving will fail'
+    else if (event === 'record.changed' && !this.store.isOwnChange(this.tableName, pk, data.changedBy)) this.liveNotice = `Changed by ${data.changedBy || 'someone'} just now · a conflict check runs when you save`
+    else return
+    this.store.bump()
+  }
+
+  dispose(): void {
+    this.liveOff?.()
+    this.liveOff = undefined
   }
 
   async init(): Promise<void> {
@@ -479,6 +516,7 @@ export class FormScreen implements Screen {
       }
       // DATE_TIME values are edited in the local zone and sent back as UTC
       this.originals = { ...initial }
+      this.originalDisplay = { ...display }
       for (const f of Object.values(meta.fields)) if (f.type === 'DATE_TIME' && isInstant(initial[f.name])) initial[f.name] = utcToLocalInput(String(initial[f.name]), defaultTimeZone())
       const fields = Object.values(meta.fields) as FieldMeta[]
       const session = new FormSession({ baseUrl: client.server, fetch: client.fetch, scope: { table: this.tableName }, fields, initialValues: initial, tableMeta: meta as never, exclude: this.options.mode === 'edit' || !generatedKey(meta.fields[meta.primaryKeyField]) ? [] : [meta.primaryKeyField], creating: this.options.mode !== 'edit' })
@@ -569,9 +607,20 @@ export class FormScreen implements Screen {
             return
           }
           const values = dateTimesToUtc(Object.values(editor.session.fields), Object.fromEntries(changed.map((n) => [n, editor.session.values[n] ?? null])), { originals: this.originals })
-          if (files.size) await client.call('updateRecord', { path: { tableName: this.tableName, primaryKey: String(this.options.primaryKey) }, form: multipartRecord(values, files) })
-          else await client.update(this.tableName, this.options.primaryKey, values)
-          history.record(this.store, changeEvent(this.store, 'Edited', this.tableName, String(this.options.primaryKey), changed))
+          // the conflict check re-reads the record just before saving (edit-guard.ts); it also writes the history event and the undo entry
+          const outcome = await guardedSave(this.store, {
+            table: this.tableName, primaryKey: String(this.options.primaryKey), start: this.originals, startDisplay: this.originalDisplay, changes: values, tableVariant: this.options.tableVariant,
+            write: files.size ? async (v) => ((await client.data<Record<string, unknown>>('updateRecord', { path: { tableName: this.tableName, primaryKey: String(this.options.primaryKey) }, form: multipartRecord(v, files) })).record ?? {}) as never : undefined,
+          })
+          if (outcome.status === 'cancelled') return
+          if (outcome.status === 'reload') {
+            // the person chose the server's version: the form starts over from it
+            this.editor = undefined
+            this.store.run(this.init())
+            this.store.flash('reloaded the record from the server')
+            return
+          }
+          if (outcome.status === 'gone') return this.store.back()
           this.store.flash(`saved ${meta.label} ${this.options.primaryKey}`)
           this.store.back()
         } else {
@@ -613,7 +662,8 @@ export class FormScreen implements Screen {
     const footer = this.editor?.saving ? ' saving…' : ' Ctrl+S save · Esc cancel · Tab ↓ next · ↑ previous · Enter or typing opens a picker · * required'
     return (
       <Panel title={this.title()} width={width} height={height} focused={focused}>
-        {this.error ? <text flexShrink={0} wrapMode="none" fg={t.err}>{pad(` ${this.error}`, width - 2)}</text> : this.editor ? this.editor.render(width - 2, height - 3, focused) : <text flexShrink={0} wrapMode="none" fg={t.dim}>{pad(' loading…', width - 2)}</text>}
+        {this.liveNotice ? <text flexShrink={0} wrapMode="none" fg={t.warn}>{pad(` ${this.liveNotice}`, width - 2)}</text> : null}
+        {this.error ? <text flexShrink={0} wrapMode="none" fg={t.err}>{pad(` ${this.error}`, width - 2)}</text> : this.editor ? this.editor.render(width - 2, height - 3 - (this.liveNotice ? 1 : 0), focused) :<text flexShrink={0} wrapMode="none" fg={t.dim}>{pad(' loading…', width - 2)}</text>}
         {this.error || !this.editor ? Array.from({ length: Math.max(0, height - 4) }, (_, i) => <text flexShrink={0} wrapMode="none" key={i}>{''}</text>) : null}
         <text flexShrink={0} wrapMode="none" fg={t.dim}>{hintLine(footer, width - 2)}</text>
       </Panel>

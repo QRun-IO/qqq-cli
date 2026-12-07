@@ -13,6 +13,10 @@ import { brand, productName } from './brand'
 import { join } from 'node:path'
 import { createProgram, runCli } from '@qrun-io/qqq-cli/program'
 import { setMouseSetting } from './mouse/settings'
+import { IMAGE_SETTINGS, type ImageSetting } from './viewer/images'
+import { describeImages, readImageSetting, setImageSetting } from './viewer/settings'
+import { readRestoreSetting, setRestoreSetting } from './session'
+import { closeTab, gotoTab, newTab, tabCommand, tabTitle } from './tabs'
 import { readSplash, setSplashSetting } from './boot-plan'
 import { DEFAULT_LOAD_SETTINGS, LOAD_MODES, applyLoadingArgs, describeLoadMode, describeLoadSettings, formatMs, parseSlowMs, writeLoadSettings, type LoadMode, type LoadSettings } from './loading'
 import { THEMES } from './theme'
@@ -42,8 +46,13 @@ import { errorText, shellSplit } from './util/text'
 import { openPrintJobs, printScreen } from './printing'
 import { withPrintEntry } from './overlays/actions'
 import { openHistory } from './history/screen'
+import { undoEntries, undoLabel, undoLast, undoList } from './edit-guard'
 import { searchLines } from './history/reverse-search'
 import { changeEvent, commandEvent, history } from './history/record'
+import { keysCommand, userKeyHelp } from './keys/user-keys'
+import { readerMode, writeScreenReader } from './reader'
+import { setLiveSetting } from './live'
+import { NOTIFY_MODES, describeNotifyMode, openNotifications, setNotifyMode, type NotifyMode } from './notify'
 import { FKEY_BAR_MODES, describeFKeyBar, runShiftKey, setFKeyBar, shiftBankHelp, type FKeyBarMode } from './keys/shift-bank'
 
 const NOUNS: Record<string, string[]> = {
@@ -59,18 +68,22 @@ const NOUNS: Record<string, string[]> = {
   apps: [], whoami: [], search: [], 'help-search': [],
 }
 
-const TUI_COMMANDS = ['quit', 'home', 'reset', 'tags', 'audits', 'dev', 'actions', 'back', 'help', 'menu', 'goto', 'view', 'theme', 'ascii', 'linear', 'mouse', 'splash', 'shortcuts', 'lock', 'saver', 'pin', 'idle', 'refresh', 'filter', 'export', 'jobs', 'printjobs', 'print', 'profile', 'servers', 'server', 'signout', 'connection', 'open', 'record', 'app', 'sql', 'ask', 'dates', 'history', 'fkeys', 'loading']
+const TUI_COMMANDS = ['quit', 'home', 'reset', 'tags', 'audits', 'dev', 'actions', 'back', 'help', 'menu', 'goto', 'view', 'theme', 'ascii', 'linear', 'mouse', 'splash', 'shortcuts', 'lock', 'saver', 'pin', 'idle', 'refresh', 'filter', 'export', 'jobs', 'printjobs', 'print', 'profile', 'servers', 'server', 'signout', 'connection', 'open', 'record', 'app', 'sql', 'ask', 'dates', 'history', 'fkeys', 'loading', 'images', 'undo', 'keys', 'reader', 'tab', 'restore']
 
 /** One line on each TUI command, for the `:` line's completion popup. */
 export const TUI_COMMAND_HELP: Record<string, string> = {
   quit: 'quit, reset or cancel', home: 'reset: the home screen, metadata refreshed', reset: 'the home screen, metadata refreshed', tags: 'tags of this record',
   audits: 'audits of this record', dev: 'developer view (record scripts, table APIs)', actions: 'actions of this screen', back: 'back one screen', help: 'keys and help',
   menu: 'the F9 menu', goto: 'search anything', view: 'view settings of this screen', theme: 'switch the theme', ascii: 'ASCII glyphs on or off', linear: 'linear layout on or off',
-  shortcuts: 'single-key shortcuts on or off', lock: 'lock the screen', pin: 'set or remove the lock PIN', idle: 'screen saver after idle minutes', refresh: 'reload this screen',
+  images: 'how images are shown (auto, kitty, iterm, off)', shortcuts: 'single-key shortcuts on or off', lock: 'lock the screen', pin: 'set or remove the lock PIN', idle: 'screen saver after idle minutes', refresh: 'reload this screen',
   filter: 'filter the grid (grammar)', export: 'export the grid or result', jobs: 'your jobs', printjobs: 'print jobs', print: 'print what you see (or :print <printer>)', profile: 'switch profile', servers: 'saved servers (Ctrl+O)',
   history: 'everything you did (CLI and TUI)', server: 'connect to a server URL', signout: 'sign out', connection: 'connection details', open: 'open a table', record: 'open a record by key', app: 'open an app',
-  sql: 'SQL Runner (statement to run, open <notebook id>)', ask: 'show or hide the Assistant panel (F12, Ctrl+G); with a question, asks it about this screen', saver: 'the screen saver', doctor: 'check the terminal', views: 'saved views of this table', share: 'share this record', helpkeys: 'help-authoring mode', fkeys: 'F-key bar: one row, two rows (with the Shift bank) or auto', loading: 'loading progress: dialog, bar or off; always or only when slow (slow 1.5s)',
+  sql: 'SQL Runner (statement to run, open <notebook id>)', ask: 'show or hide the Assistant panel (F12, Ctrl+G); with a question, asks it about this screen', saver: 'the screen saver', doctor: 'check the terminal', views: 'saved views of this table', share: 'share this record', helpkeys: 'help-authoring mode', undo: 'undo your last saved change (:undo list shows the last 20)', fkeys:'F-key bar: one row, two rows (with the Shift bank) or auto', keys: 'your key bindings (keys.json): list, reload, edit', reader: 'screen-reader mode on or off', loading: 'loading progress: dialog, bar or off; always or only when slow (slow 1.5s)',
+  tab: 'tabs: new, close, N, next, prev, list (Ctrl+T, Ctrl+W)', restore: 'reopen the last session on start: on or off',
 }
+
+TUI_COMMANDS.push('live', 'notify', 'notifications')
+Object.assign(TUI_COMMAND_HELP, { live: 'live updates of open grids and records: on or off', notify: 'notifications in the terminal: desktop, bell or off', notifications: 'the notification list' })
 
 /** CLI commands the `:` line does not offer (they make no sense inside the TUI). */
 const HIDDEN_CLI = new Set(['__complete', 'ui', 'login', 'logout', 'completion', 'help'])
@@ -104,6 +117,7 @@ export class Commands implements CommandsLike {
     const help = new HelpOverlay(s, helpKeyGroups(screen?.kind, s.singleKeys, screenKeys), topicHelp)
     // the Shift bank (Shift+F1…F10) after the screen's help
     help.after = [{ title: 'Shift bank (Shift+F1…F10; the second row of the F-key bar)', keys: shiftBankHelp(s) }]
+    if (s.userKeys.bindings.length) help.after.push({ title: 'Your key bindings (keys.json; :keys)', keys: userKeyHelp(s.userKeys) })
     s.open(help)
     // help for this screen: the kernel's help entries for the screen's roles; in help-authoring mode
     // (:helpkeys) every slot shows its key, with or without content, so authors see where help goes
@@ -362,6 +376,20 @@ export class Commands implements CommandsLike {
         case 'linear': s.settings.linear = rest[0] !== 'off'; s.bump(); return s.flash(`linear layout ${s.settings.linear ? 'on' : 'off'}`)
         case 'shortcuts': return this.setShortcuts(rest[0] !== 'off')
         case 'mouse': return setMouseSetting(s, rest[0] === undefined ? !s.settings.mouse : rest[0] !== 'off')
+        case 'images': return setImageSetting(s, rest[0], fail)
+        case 'live': {
+          if (rest[0] !== undefined && rest[0] !== 'on' && rest[0] !== 'off') return fail('live on|off')
+          return setLiveSetting(s, rest[0] === undefined ? !s.settings.liveUpdates : rest[0] === 'on')
+        }
+        case 'notify': {
+          const mode = rest[0] as NotifyMode | undefined
+          if (!mode) return s.flash(`notifications: ${s.settings.notifications} · :notify desktop|bell|off`)
+          if (!NOTIFY_MODES.includes(mode)) return fail('notify desktop|bell|off')
+          return setNotifyMode(s, mode)
+        }
+        case 'notifications': return openNotifications(s)
+        case 'tab': case 'tabs': return tabCommand(s, rest, fail)
+        case 'restore': return setRestoreSetting(s, rest[0] === undefined ? !readRestoreSetting() : rest[0] !== 'off')
         case 'splash': return setSplashSetting(s, rest[0] === undefined ? !readSplash() : rest[0] !== 'off')
         case 'idle': {
           const m = Number(rest[0])
@@ -429,9 +457,12 @@ export class Commands implements CommandsLike {
           if (s.screen) return actionsOverlay(s, s.screen)
           return
         }
+        case 'undo': return rest[0] === 'list' ? undoList(s) : rest.length ? fail('undo | undo list') : undoLast(s)
         case 'doctor': case 'check': return this.doctor()
         case 'profile': return rest[0] ? this.switchProfile(rest[0]) : this.chooseProfile()
         case 'servers': return this.servers()
+        case 'keys': return keysCommand(s, rest, fail)
+        case 'reader': return this.setReader(rest[0] === undefined ? !readerMode() : rest[0] !== 'off')
         case 'fkeys': {
           const mode = rest[0] as FKeyBarMode | undefined
           if (!mode) return s.flash(`F-key bar: ${describeFKeyBar(s.settings.fkeyBar ?? 'auto')} · :fkeys one|two|auto`)
@@ -546,6 +577,18 @@ export class Commands implements CommandsLike {
     if (code !== 0) this.lastFailed = line
   }
 
+  /** Settings > Screen reader mode and `:reader on|off`: applies now and saves it for next time. */
+  setReader(on: boolean): void {
+    const s = this.store
+    s.setScreenReader(on)
+    try {
+      writeScreenReader(on)
+    } catch (e) {
+      return s.error(e)
+    }
+    s.flash(on ? 'screen reader mode on (saved): linear layout, ASCII glyphs, no animation, the cursor follows the focused row' : 'screen reader mode off (saved)')
+  }
+
   /** Settings > Loading progress and `:loading`: applies now and saves it for next time. */
   setLoading(next: LoadSettings): void {
     const s = this.store
@@ -656,7 +699,7 @@ export class Commands implements CommandsLike {
     history.record(s, { kind: 'server', summary: `Switched to ${target.name} (${target.server})`, command: `:profile ${target.name}` })
     // the footer names the server being connected to, not the one left
     Object.assign(s.status, { server: target.server, profile: target.name, short: undefined, user: '', userId: undefined, auth: '', apiVersion: '…', pingMs: null, stream: 'off', jobs: 'n/a', lastEvent: 'no events yet' })
-    while (s.routes.length) s.routes.pop()
+    s.clearTabs()
     const screen = new SignInScreen(s, deps, target)
     s.push(screen)
     screen.choose(target)
@@ -678,7 +721,7 @@ export class Commands implements CommandsLike {
         s.assistant = undefined
         s.assistantOpen = false
         s.overlays = []
-        while (s.routes.length) s.routes.pop()
+        s.clearTabs()
         s.push(new SignInScreen(s, deps, target, note))
       })
     }
@@ -791,8 +834,17 @@ export class Commands implements CommandsLike {
     // Work
     out.push({ section: 'Work', label: 'Jobs', detail: `active ${s.status.jobs}`, command: 'jobs', disabled: (s.version?.features ?? []).includes('durableJobs') ? undefined : 'n/a: the server lists no jobs', run: () => this.jobs() })
     out.push({ section: 'Work', label: 'Print jobs', detail: s.status.print, command: 'printjobs', disabled: s.extensions.has('printing') ? undefined : 'needs the printing extension', run: () => openPrintJobs(s) })
-    out.push({ section: 'Work', label: 'Notifications', disabled: s.extensions.has('alerts') ? 'not yet implemented in qqq ui (use :api)' : 'needs the alerts extension' })
+    out.push({ id: 'work:notifications', section: 'Work', label: 'Notifications', detail: `${s.notifications.unread()} unread`, command: 'notifications', run: () => openNotifications(s) })
+    out.push({ section: 'Work', label: 'Alerts (server inbox)', disabled: s.extensions.has('alerts') ? 'not yet implemented in qqq ui (use :api)' : 'needs the alerts extension' })
     out.push({ section: 'Work', label: 'My work', disabled: s.extensions.has('collaboration') ? 'not yet implemented in qqq ui (use :api)' : 'needs the collaboration extension' })
+    const lastUndo = undoEntries(s).at(-1)
+    out.push({ section: 'Work', label: 'Undo the last change', key: 'Ctrl+Z', command: 'undo', detail: lastUndo ? undoLabel(lastUndo) : undefined, disabled: lastUndo ? undefined : 'nothing saved yet this session', run: () => undoLast(s) })
+    out.push({ section: 'Work', label: 'Undo history', command: 'undo list', detail: `${undoEntries(s).length} saved change${undoEntries(s).length === 1 ? '' : 's'}`, disabled: lastUndo ? undefined : 'nothing saved yet this session', run: () => undoList(s) })
+    out.push({ id: 'work:newtab', section: 'Work', label: 'New tab', key: 'Ctrl+T', command: 'tab new', detail: `${s.tabs.length} open; Ctrl+PgUp/PgDn or Alt+←/→ switch`, run: () => newTab(s) })
+    if (s.tabs.length > 1) {
+      out.push({ id: 'work:closetab', section: 'Work', label: 'Close this tab', key: 'Ctrl+W', command: 'tab close', run: () => closeTab(s) })
+      s.tabs.forEach((t, i) => { if (i !== s.activeTab) out.push({ id: `work:tab:${i}`, section: 'Work', label: `Go to tab ${i + 1}: ${tabTitle(s, t)}`, command: `tab ${i + 1}`, run: () => gotoTab(s, i + 1) }) })
+    }
     out.push({ section: 'Work', label: 'History', command: 'history', detail: 'everything you did, CLI and TUI', run: () => openHistory(s) })
     out.push(...sqlMenuEntries(s))
     out.push({ id: 'work:assistant', section: 'Work', label: 'Assistant', key: 'F12', command: 'ask <question>', detail: 'F12 assistant (Ctrl+G too): ask about your data, with this screen as context', disabled: s.extensions.has('assistant') ? undefined : 'needs the assistant extension (qbit-assistant)', run: () => s.openAssistant() })
@@ -804,7 +856,7 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Connection', label: 'Servers…', key: 'Ctrl+O', command: 'servers', detail: 'saved profiles: switch, add, edit', run: () => this.servers() })
     out.push({ section: 'Connection', label: 'Switch profile…', command: 'profile', run: () => this.chooseProfile() })
     out.push({ section: 'Connection', label: 'Connect to another server…', command: 'server <url>', run: () => s.open(new PromptOverlay(s, 'Connect to a server', 'The server URL.', (u) => this.switchServer(u.trim()), 'http://localhost:8077')) })
-    out.push({ section: 'Connection', label: 'Refresh metadata', run: () => s.run(s.client!.metaData(true), (m) => { s.setMeta(m); s.client!.clearCaches(); s.flash('metadata refreshed') }) })
+    out.push({ section: 'Connection', label: 'Refresh metadata', key: 'Ctrl+R', run: () => s.reloadMetadata() })
     out.push({
       section: 'Connection', label: 'Copy connection details', run: () => {
         const text = this.connectionText()
@@ -820,6 +872,12 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Settings', label: `Single-key shortcuts: ${s.settings.singleKeys ? 'on' : 'off'}`, command: `shortcuts ${s.settings.singleKeys ? 'off' : 'on'}`, run: () => this.setShortcuts(!s.settings.singleKeys) })
     out.push({ section: 'Settings', label: `Linear layout: ${s.settings.linear ? 'on' : 'off'}`, command: `linear ${s.settings.linear ? 'off' : 'on'}`, run: () => { s.settings.linear = !s.settings.linear; s.bump() } })
     out.push({ id: 'settings:mouse', section: 'Settings', label: `Mouse: ${s.settings.mouse ? 'on' : 'off'}`, command: `mouse ${s.settings.mouse ? 'off' : 'on'}`, detail: s.settings.mouse ? 'off restores plain terminal text selection' : undefined, run: () => setMouseSetting(s, !s.settings.mouse) })
+    const images = readImageSetting()
+    out.push({ id: 'settings:images', section: 'Settings', label: `Image display: ${images}`, command: 'images auto|kitty|iterm|off', detail: describeImages(images), run: () => s.open(new ChoiceOverlay<ImageSetting>(s, 'Image display', IMAGE_SETTINGS.map((m) => ({ label: m, value: m, detail: describeImages(m) })), (m) => setImageSetting(s, m), 'Enter chooses')) })
+    out.push({ id: 'settings:reader', section: 'Settings', label: `Screen reader mode: ${readerMode() ? 'on' : 'off'}`, command: `reader ${readerMode() ? 'off' : 'on'}`, detail: 'linear layout, ASCII, no animation, the cursor on the focused row', run: () => this.setReader(!readerMode()) })
+    out.push({ id: 'settings:keys', section: 'Settings', label: `Key bindings (keys.json): ${s.userKeys.bindings.length}`, command: 'keys', detail: ':keys reload · :keys edit', run: () => void this.run('keys') })
+    out.push({ id: 'settings:live', section: 'Settings', label: `Live updates: ${s.settings.liveUpdates ? 'on' : 'off'}`, command: `live ${s.settings.liveUpdates ? 'off' : 'on'}`, detail: 'open grids and records follow changes made elsewhere', run: () => setLiveSetting(s, !s.settings.liveUpdates) })
+    out.push({ id: 'settings:notify', section: 'Settings', label: `Notifications: ${s.settings.notifications}`, command: 'notify desktop|bell|off', detail: describeNotifyMode(s.settings.notifications ?? 'desktop'), run: () => s.open(new ChoiceOverlay<NotifyMode>(s, 'Notifications', NOTIFY_MODES.map((m) => ({ label: m, value: m, detail: describeNotifyMode(m) })), (m) => setNotifyMode(s, m), 'Enter chooses')) })
     out.push({ id: 'settings:fkeys', section: 'Settings', label: `F-key bar: ${s.settings.fkeyBar ?? 'auto'}`, command: 'fkeys one|two|auto', detail: describeFKeyBar(s.settings.fkeyBar ?? 'auto'), run: () => s.open(new ChoiceOverlay<FKeyBarMode>(s, 'F-key bar', FKEY_BAR_MODES.map((m) => ({ label: m, value: m, detail: describeFKeyBar(m) })), (m) => setFKeyBar(s, m), 'Enter chooses')) })
     const loading = s.settings.loading ?? DEFAULT_LOAD_SETTINGS
     out.push({ id: 'settings:loading', section: 'Settings', label: `Loading progress: ${loading.mode === 'modal' ? 'dialog' : loading.mode}`, command: 'loading dialog|bar|off', detail: describeLoadMode(loading.mode), run: () => s.open(new ChoiceOverlay<LoadMode>(s, 'Loading progress', LOAD_MODES.map((m) => ({ label: m === 'modal' ? 'dialog' : m, value: m, detail: describeLoadMode(m) })), (m) => this.setLoading({ ...loading, mode: m }), 'while a screen loads its parts (a record: its child lists, widgets…)', LOAD_MODES.indexOf(loading.mode))) })
@@ -831,6 +889,8 @@ export class Commands implements CommandsLike {
     }, String(loading.slowMs))) })
     const splash = readSplash()
     out.push({ id: 'settings:splash', section: 'Settings', label: `Splash on start: ${splash ? 'on' : 'off'}`, command: `splash ${splash ? 'off' : 'on'}`, detail: 'Query and the boot steps while qqq ui starts', run: () => setSplashSetting(s, !splash) })
+    const restore = readRestoreSetting()
+    out.push({ id: 'settings:restore', section: 'Settings', label: `Reopen last session on start: ${restore ? 'on' : 'off'}`, command: `restore ${restore ? 'off' : 'on'}`, detail: 'the tabs and screens of the last run (--fresh skips it once)', run: () => setRestoreSetting(s, !restore) })
     out.push({ section: 'Settings', label: `ASCII glyphs: ${s.settings.ascii ? 'on' : 'off'}`, command: `ascii ${s.settings.ascii ? 'off' : 'on'}`, run: () => s.setAscii(!s.settings.ascii) })
     out.push({ section: 'Settings', label: 'Screen saver / lock', command: 'lock', run: () => this.lock() })
     let idle = 0

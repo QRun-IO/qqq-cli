@@ -6,6 +6,7 @@
 /** The loading dialog (Settings > Loading progress: dialog) and the status-line bar (bar). */
 
 import { formatMs, progressBar, type LoadPart, type LoadProgress } from '../loading'
+import { readerMode } from '../reader'
 import { isAscii, theme } from '../theme'
 import { pad, trunc } from '../util/text'
 import { Frame, Line } from './frame'
@@ -13,7 +14,9 @@ import { Frame, Line } from './frame'
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const SPINNER_ASCII = ['|', '/', '-', '\\']
 
-function spinner(now: number): string {
+/** The mark of a part still loading: a spinner frame, or in screen-reader mode a static ellipsis (no repaint to announce). */
+export function spinner(now: number): string {
+  if (readerMode()) return isAscii() ? '...' : '…'
   const frames = isAscii() ? SPINNER_ASCII : SPINNER
   return frames[Math.floor(now / 100) % frames.length]!
 }
@@ -48,7 +51,7 @@ export function loadingLines(progress: LoadProgress, inner: number, maxParts: nu
   for (const p of shown) {
     const time = p.state === 'loading' ? formatMs(now - p.startedAt) : p.state === 'failed' ? `failed${p.error ? `: ${p.error}` : ''}` : formatMs(p.ms ?? 0)
     const right = trunc(time, Math.max(8, Math.floor(inner / 2)))
-    const left = ` ${mark(p, now)} ${p.label}`
+    const left = ` ${mark(p, now)} ${p.label}${p.retry ? ` (retry ${p.retry})` : ''}`
     out.push({ text: pad(left, Math.max(0, inner - right.length - 1)) + right, fg: p.state === 'failed' ? t.err : p.state === 'loading' ? t.fg : t.dim })
   }
   if (hidden) out.push({ text: `   … ${hidden} more done`, fg: t.dim })
@@ -75,7 +78,7 @@ export function loadingStatusText(progress: LoadProgress, width: number, now: nu
   const c = progress.counts()
   const settled = c.done + c.failed
   const waiting = progress.parts.filter((p) => p.state === 'loading').map((p) => p.label)
-  const head = ` ${spinner(now)} Loading ${trunc(progress.title, 30)} `
+  const head = ` ${readerMode() ? '' : `${spinner(now)} `}Loading ${trunc(progress.title, 30)} `
   const tail = ` ${settled} of ${c.total}${c.failed ? ` (${c.failed} failed)` : ''} · ${formatMs(now - progress.startedAt)}${waiting.length ? ` · waiting for ${waiting.join(', ')}` : ''}`
   const barWidth = Math.max(4, Math.min(24, width - head.length - 40))
   return pad(head + progressBar(settled, c.total, barWidth, isAscii()) + tail, width)

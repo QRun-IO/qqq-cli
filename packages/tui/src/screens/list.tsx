@@ -7,6 +7,7 @@ import type { ReactNode } from 'react'
 import type { Key } from '../keys'
 import type { ZoneHandlers } from '../mouse/registry'
 import { Zone } from '../mouse/zone'
+import { readerMode } from '../reader'
 import { borderProps, theme } from '../theme'
 import { LineSpans, type StyledLine } from '../widgets'
 import { pad } from '../util/text'
@@ -92,7 +93,7 @@ export class ListModel {
       const text = pad(r.text, width)
       // a row with coloured segments (a status badge) draws them, except under the cursor
       const body = r.segments && !sel ? <LineSpans line={{ ...r, text: r.text.slice(0, width) }} width={width} fg={r.fg ?? t.fg} bg={r.bg} /> : r.bold ? <strong>{text}</strong> : text
-      return <Zone key={i} {...this.rowMouse(at)}><text flexShrink={0} wrapMode="none" fg={sel ? (focused ? t.selFg : t.fg) : r.fg ?? t.fg} bg={sel ? (focused ? t.selBg : t.selInactiveBg) : r.bg}>{body}</text></Zone>
+      return <Zone key={i} cursor={sel && focused && readerMode()} {...this.rowMouse(at)}><text flexShrink={0} wrapMode="none" fg={sel ? (focused ? t.selFg : t.fg) : r.fg ?? t.fg} bg={sel ? (focused ? t.selBg : t.selInactiveBg) : r.bg}>{body}</text></Zone>
     })
     while (lines.length < height) lines.push(<text flexShrink={0} wrapMode="none" key={`pad${lines.length}`}>{pad('', width)}</text>)
     return <>{lines}</>

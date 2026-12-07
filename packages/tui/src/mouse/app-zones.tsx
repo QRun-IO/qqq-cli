@@ -11,6 +11,7 @@
 
 import { useMemo, type ReactNode } from 'react'
 import type { AppStore } from '../store'
+import { tabAt, type StripLayout } from '../tabs'
 import { MouseDispatcher } from './dispatch'
 import { fkeyAt } from './hit'
 import { key, wheelAsKeys } from './keys'
@@ -54,6 +55,19 @@ export function PaneZone(props: { store: AppStore; pane: 'sidebar' | 'content'; 
       }}
     >
       <box flexDirection="column" overflow="hidden" width={props.width} height={props.height}>{props.children}</box>
+    </Zone>
+  )
+}
+
+/** The tab strip: a click on a tab brings it to the front. */
+export function TabStripZone(props: { store: AppStore; layout: StripLayout; children: ReactNode }) {
+  return (
+    <Zone onClick={(e) => {
+      const n = tabAt(props.layout, e.x)
+      if (n === undefined) return false
+      props.store.selectTab(n)
+    }}>
+      {props.children}
     </Zone>
   )
 }

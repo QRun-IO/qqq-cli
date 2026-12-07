@@ -8,6 +8,7 @@
   "scripts": {
     "start": "bun run src/main.tsx",
     "test": "bun test",
+    "test:perf": "bun test test/perf.test.tsx",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

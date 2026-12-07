@@ -22,7 +22,7 @@ import { ChoiceOverlay } from '../overlays/basic'
 import type { AppStore } from '../store'
 import { glyphs, isAscii, theme } from '../theme'
 import { iconGlyph } from '../icons'
-import type { FKeyLabels, MenuEntry, Overlay, Screen } from '../types'
+import type { FKeyLabels, MenuEntry, Overlay, RestoreTarget, Screen } from '../types'
 import { WidgetView } from '../widget-view'
 import { cellWidth, errorText, fitKeyLine, fitSegments, num, pad, trunc } from '../util/text'
 import { blockLines, type StyledLine } from '../widgets'
@@ -96,6 +96,10 @@ export class HomeScreen implements Screen {
 
   title(): string {
     return 'Home'
+  }
+
+  restoreTarget(): RestoreTarget {
+    return { kind: 'home' }
   }
 
   fkeys(): FKeyLabels {

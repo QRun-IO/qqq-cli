@@ -14,6 +14,7 @@ import { dashApp, dashWidgets, widgetRoute } from './fake-widgets'
 import { secApps, secProcesses, secRoute, secTables } from './fake-sec'
 import { printProcessesMeta, printRoute } from './fake-print'
 import { notEditableRoute, notEditableTables } from './fake-not-editable'
+import { editRoute, editTables } from './fake-edit'
 
 type J = Record<string, unknown>
 
@@ -57,6 +58,21 @@ const docMeta = {
   name: 'doc', label: 'Doc', primaryKeyField: 'id', insertPermission: true, editPermission: true, deletePermission: true,
   fields: { id: { name: 'id', label: 'Id', type: 'INTEGER', isEditable: false }, title: { name: 'title', label: 'Title', type: 'STRING' }, content: { name: 'content', label: 'Content', type: 'BLOB' } },
   sections: [{ name: 's', label: 'Doc', tier: 'T1', fieldNames: ['id', 'title', 'content'] }],
+}
+
+/** A table whose file lives behind a FILE_DOWNLOAD adornment (the View action downloads it first). */
+const scanMeta = {
+  name: 'scanfile', label: 'Scan File', primaryKeyField: 'id', insertPermission: false, editPermission: false, deletePermission: false,
+  fields: { id: { name: 'id', label: 'Id', type: 'INTEGER' }, scan: { name: 'scan', label: 'Scan', type: 'STRING', adornments: [{ type: 'FILE_DOWNLOAD' }] } },
+  sections: [{ name: 's', label: 'Scan', tier: 'T1', fieldNames: ['id', 'scan'] }],
+}
+
+/** BLOB records for the View tests: JSON, a 1x1 PNG, and a PDF header (doc 6, 7, 8). */
+export const TINY_PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'))
+const VIEW_DOCS: Record<string, { title: string; bytes: Uint8Array }> = {
+  '/table/doc/6': { title: 'Config', bytes: new TextEncoder().encode('{"name":"bolt","sizes":[1,2],"nested":{"ok":true}}') },
+  '/table/doc/7': { title: 'Picture', bytes: TINY_PNG },
+  '/table/doc/8': { title: 'Invoice', bytes: new TextEncoder().encode('%PDF-1.4\n%fake\n') },
 }
 
 /** An order table with an exposed many-side join to its lines, saved views, T1 quick filters and a joined section field. */
@@ -169,6 +185,8 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
     if (widget) return widget
     const sec = await secRoute(path, request.method)
     if (sec) return sec
+    const edits = await editRoute(path, request.method, body)
+    if (edits) return edits
     const notEditable = await notEditableRoute(path, request.method, body)
     if (notEditable) return notEditable
     const collab = await collabRoute(path, request.method, body)
@@ -179,7 +197,7 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
       return json({
         apps: { ...secApps, dash: dashApp, people: { name: 'people', label: 'People', children: [{ type: 'TABLE', name: 'person', label: 'Person' }, { type: 'TABLE', name: 'address', label: 'Address' }, { type: 'PROCESS', name: 'sleeper', label: 'Sleeper' }] } },
         appTree: [{ type: 'APP', name: 'people', label: 'People', children: [{ type: 'TABLE', name: 'person', label: 'Person' }, { type: 'TABLE', name: 'address', label: 'Address' }, { type: 'PROCESS', name: 'sleeper', label: 'Sleeper' }] }],
-        tables: { person: { name: 'person', label: 'Person', insertPermission: true }, address: { name: 'address', label: 'Address', insertPermission: true }, wide: { name: 'wide', label: 'Wide' }, order: { name: 'order', label: 'Order' }, acc: { name: 'acc', label: 'Acc', insertPermission: true }, part: { name: 'part', label: 'Part', insertPermission: true }, scriptRevisionFile: { name: 'scriptRevisionFile', label: 'Files' }, line: { name: 'line', label: 'Order Line' }, vt: { name: 'vt', label: 'Variant Table' }, doc: { name: 'doc', label: 'Doc', insertPermission: true }, blk: { name: 'blk', label: 'Blk', insertPermission: true }, savedReport: { name: 'savedReport', label: 'Saved Report' }, savedView: { name: 'savedView', label: 'Saved View', isHidden: true }, ...secTables, ...notEditableTables },
+        tables: { person: { name: 'person', label: 'Person', insertPermission: true }, address: { name: 'address', label: 'Address', insertPermission: true }, wide: { name: 'wide', label: 'Wide' }, order: { name: 'order', label: 'Order' }, acc: { name: 'acc', label: 'Acc', insertPermission: true }, part: { name: 'part', label: 'Part', insertPermission: true }, scriptRevisionFile: { name: 'scriptRevisionFile', label: 'Files' }, line: { name: 'line', label: 'Order Line' }, vt: { name: 'vt', label: 'Variant Table' }, doc: { name: 'doc', label: 'Doc', insertPermission: true }, scanfile: { name: 'scanfile', label: 'Scan File' }, blk: { name: 'blk', label: 'Blk', insertPermission: true }, savedReport: { name: 'savedReport', label: 'Saved Report' }, savedView: { name: 'savedView', label: 'Saved View', isHidden: true }, ...secTables, ...notEditableTables, ...editTables },
         processes: { ...bulkProcessesMeta, ...secProcesses, ...printProcessesMeta(), adhoc: { name: 'adhoc', label: 'Ad hoc' }, adhocfile: { name: 'adhocfile', label: 'Ad hoc file' }, setupProc: { name: 'setupProc', label: 'Report setup' }, sleeper: { name: 'sleeper', label: 'Sleeper', tableName: 'person' }, scanner: { name: 'scanner', label: 'Scanner' }, wizard: { name: 'wizard', label: 'Wizard' }, GetAuditsForRecord: { name: 'GetAuditsForRecord', label: 'Audits', isHidden: true }, columnStats: { name: 'columnStats', label: 'Stats', isHidden: true }, querySavedView: { name: 'querySavedView', label: 'q', isHidden: true } },
         reports: { deniedReport: { name: 'deniedReport', label: 'Denied report', hasPermission: false }, streamReport: { name: 'streamReport', label: 'Stream report' }, wizReport: { name: 'wizReport', label: 'Wizard report', processName: 'wizard' } },
         widgets: { ...dashWidgets, ...savedReportWidgets, ctxWidget: { name: 'ctxWidget', label: 'Context' }, stepWidget: { name: 'stepWidget', label: 'Step widget' }, payloadWidget: { name: 'payloadWidget', label: 'Payload' } }, branding: { appName: 'Fake' },
@@ -188,6 +206,7 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
     if (path === '/metaData/table/person') return json(personMeta)
     if (path === '/metaData/table/wide') return json(wideMeta)
     if (path === '/metaData/table/doc') return json(docMeta)
+    if (path === '/metaData/table/scanfile') return json(scanMeta)
     if (path === '/metaData/table/order') return json(orderMeta)
     if (path === '/table/order/count') {
       const crit = (((body as J).filter ?? {}) as { criteria?: Array<{ fieldName: string; values: string[] }> }).criteria ?? []
@@ -222,6 +241,9 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
       log.requests.at(-1)!.body = { title: b.title, content: file && typeof file === 'object' ? `${file.name}:${text}` : b.content }
       return json({ record: { values: { id: 5, title: b.title, content: Buffer.from(text).toString('base64') }, recordLabel: String(b.title) } })
     }
+    if (VIEW_DOCS[path] && request.method === 'GET') return json({ record: { values: { id: Number(path.split('/').pop()), title: VIEW_DOCS[path]!.title, content: Buffer.from(VIEW_DOCS[path]!.bytes).toString('base64') }, displayValues: {}, recordLabel: VIEW_DOCS[path]!.title } })
+    if (path === '/table/scanfile/1' && request.method === 'GET') return json({ record: { values: { id: 1, scan: '/data/scanfile/1/scan/report.csv' }, displayValues: { scan: 'report.csv' }, recordLabel: 'Scan 1' } })
+    if (path === '/table/scanfile/1/scan/report.csv') return new Response('name,qty\nbolt,4\nnut,10\n', { status: 200, headers: { 'content-type': 'text/csv' } })
     if (path === '/table/doc/5' && request.method === 'GET') return json({ record: { values: { id: 5, title: 'Report', content: Buffer.from('file body').toString('base64') }, displayValues: {}, recordLabel: 'Report' } })
     if (path === '/table/person/export') {
       const b = body as { filter: { criteria?: Array<{ fieldName: string; values: string[] }> }; fieldNames: string[]; format: string }

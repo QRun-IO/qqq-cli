@@ -8,6 +8,7 @@ import { openShareDialog, shareState } from '../overlays/share'
 import { FieldsFormScreen } from './fields-form'
 import { WidgetView } from '../widget-view'
 import { LoadProgress } from '../loading'
+import { readerMode } from '../reader'
 import { saveFile } from '../overlays/files-helpers'
 import { actionsOverlay } from '../overlays/actions'
 import { TagOverlay, collaborationOf } from '../overlays/tags'
@@ -25,7 +26,8 @@ import { ChoiceOverlay } from '../overlays/basic'
 import { RecordViewSettingsOverlay } from '../overlays/record-view-settings'
 import type { AppStore } from '../store'
 import { glyphs, theme } from '../theme'
-import type { FKeyLabels, MenuEntry, Overlay, Screen } from '../types'
+import type { FKeyLabels, MenuEntry, Overlay, RestoreTarget, Screen } from '../types'
+import { openInNewTab } from '../tabs'
 import { cell, errorText, fieldCell, hintLine, pad, trunc, type KeyToken } from '../util/text'
 import { blockLines, prefixLine } from '../widgets'
 import { followLine } from '../links'
@@ -33,8 +35,10 @@ import { ListModel, Panel, type Row } from './list'
 import { childBox, childColumnWidth, clampOffset, padRows, planRecordLayout, type LayoutItem } from './record-layout'
 import { PANEL_WIDTH, fitStrip, panelRows, panelShown, segmentAt, stripSegments, type CollabState, type PlacedSegment } from './record-collab'
 import { Zone } from '../mouse/zone'
+import { guardSize, viewFile } from '../viewer/view-file'
 import { defaultColumns } from './table'
 import { changeEvent, history } from '../history/record'
+import { aboutRecord, liveTiming, recordChannel, type LiveData } from '../live'
 
 type FullRecord = QueryRecord & { associatedRecords?: Record<string, QueryRecord[]> }
 
@@ -100,6 +104,15 @@ export function saveBlob(store: AppStore, record: QueryRecord, table: string, pk
   })
 }
 
+/** Views a BLOB value stored in the record: images are drawn, text is shown, the rest opens in the default app. */
+export function viewBlob(store: AppStore, record: QueryRecord, table: string, pk: string, f: FieldMetaData): void {
+  const raw = String(record.values?.[f.name] ?? '')
+  guardSize(store, f.label, Math.floor((raw.length * 3) / 4), () => {
+    const bytes = new Uint8Array(Buffer.from(raw, 'base64'))
+    void viewFile(store, { name: exportFileName(`${table}-${pk}-${f.name}`, ''), bytes, save: () => saveBlob(store, record, table, pk, f) }).catch((e) => store.error(e))
+  })
+}
+
 /** A CHIP value's color: the adornment's color for the value mapped onto the theme (success, warning, error, info), else the accent. */
 export function chipColor(f: FieldMetaData, rec: QueryRecord): string {
   const t = theme()
@@ -153,6 +166,11 @@ export class RecordScreen implements Screen {
     return `record:${this.tableName}:${this.primaryKey}`
   }
 
+  restoreTarget(): RestoreTarget | undefined {
+    if (this.primaryKey === undefined || this.primaryKey === '') return undefined
+    return { kind: 'record', table: this.tableName, pk: String(this.primaryKey), ...(this.label ? { label: this.label } : {}) }
+  }
+
   helpTopic() {
     return { kind: 'table' as const, name: this.tableName }
   }
@@ -168,11 +186,75 @@ export class RecordScreen implements Screen {
     return this.progress
   }
 
+  /** A line above the record (live updates): someone changed it, or deleted it. */
+  liveNotice?: { text: string; reloaded?: boolean }
+  /** Someone else deleted this record: editing is off. */
+  deletedElsewhere = false
+  private liveOff?: () => void
+  private liveChannel?: string
+  private liveTimer?: ReturnType<typeof setTimeout>
+  private lastLiveReload = 0
+
+  /** Follows this record's channel (the key changes when PgDn steps to the next record). */
+  private watchLive(): void {
+    const channel = this.primaryKey === undefined || this.primaryKey === '' ? undefined : recordChannel(this.tableName, this.primaryKey)
+    if (channel === this.liveChannel) return
+    this.liveOff?.()
+    this.liveOff = undefined
+    this.liveChannel = channel
+    this.liveNotice = undefined
+    this.deletedElsewhere = false
+    if (channel) this.liveOff = this.store.live?.listen([channel], (event, data) => this.onLive(event, data))
+  }
+
+  /**
+   * A realtime event. Someone else's change shows `Changed by <who> just now` and reloads when
+   * nothing is in the way (this is the top screen, no dialog open); this client's own saves reload
+   * silently. A delete turns editing off.
+   */
+  onLive(event: string, data: LiveData): void {
+    const pk = this.primaryKey
+    if (pk === undefined) return
+    const canReload = this.store.screen === this && !this.store.overlays.length && !this.store.lock
+    if (event === 'resync') {
+      if (canReload) this.reloadLive()
+      return
+    }
+    if (!aboutRecord(data, this.tableName, pk)) return
+    if (event === 'record.deleted') {
+      this.deletedElsewhere = true
+      this.liveNotice = { text: 'Deleted by someone else' }
+      this.build()
+      this.store.bump()
+    } else if (event === 'record.changed') {
+      if (this.store.wroteRecently(this.tableName, pk)) return
+      if (!this.store.isSelf(data.changedBy)) this.liveNotice = { text: `Changed by ${data.changedBy || 'someone'} just now`, reloaded: canReload }
+      if (canReload) this.reloadLive()
+      this.store.bump()
+    }
+  }
+
+  /** Reloads after a change elsewhere, at most once per `liveTiming.gap`. */
+  private reloadLive(): void {
+    if (this.liveTimer) return
+    const wait = Math.max(0, this.lastLiveReload + liveTiming.gap - Date.now())
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = undefined
+      // under another screen now: resume() reloads when this one is on top again
+      if (this.store.screen !== this) return
+      this.lastLiveReload = Date.now()
+      this.widgets.clear()
+      this.load()
+    }, wait)
+    ;(this.liveTimer as { unref?: () => void }).unref?.()
+  }
+
   load(): void {
     const client = this.store.client!
+    this.watchLive()
     const gen = ++this.generation
     this.progress?.cancel()
-    const progress = new LoadProgress(this.label ?? this.primaryKey ?? this.tableName, () => { if (this.progress === progress) this.store.bump() }, Date.now, { tick: this.store.liveTimers ? 100 : undefined })
+    const progress = new LoadProgress(this.label ?? this.primaryKey ?? this.tableName, () => { if (this.progress === progress) this.store.bump() }, Date.now, { tick: this.store.liveTimers && !readerMode() ? 100 : undefined })
     this.progress = progress
     const work = async () => {
       if (!this.meta) this.meta = await progress.track('Table definition', client.tableMeta(this.tableName))
@@ -195,6 +277,7 @@ export class RecordScreen implements Screen {
     }
     work().then((record) => {
       if (gen !== this.generation) return
+      this.watchLive()
       this.record = record
       this.error = undefined
       this.label = record.recordLabel
@@ -318,6 +401,7 @@ export class RecordScreen implements Screen {
   }
 
   refresh(): void {
+    if (!this.deletedElsewhere) this.liveNotice = undefined
     this.widgets.clear()
     this.load()
   }
@@ -678,6 +762,33 @@ export class RecordScreen implements Screen {
     return { criteria: f.criteria, booleanOperator: f.booleanOperator, ...(f.subFilters ? { subFilters: f.subFilters } : {}) }
   }
 
+  /** The child record under the cursor in a child list (association or widget): its table, key and label. */
+  childUnderCursor(): { table: string; pk: string; label?: string } | undefined {
+    const focus = this.focusedList()
+    if (focus?.index === undefined) return undefined
+    const c = /^c:(\d+)/.exec(focus.keyPrefix)
+    if (c) {
+      const group = this.groups[Number(c[1])]
+      const child = group && this.childMeta.get(group.table)
+      const rec = group?.records[focus.index] as QueryRecord | undefined
+      const pk = child && rec?.values?.[child.primaryKeyField]
+      return group && pk !== undefined && pk !== null && pk !== '' ? { table: group.table, pk: String(pk), label: rec?.recordLabel } : undefined
+    }
+    const w = /^wc:([^:]+)/.exec(focus.keyPrefix)
+    const data = w ? this.childWidgetData(w[1]!) : undefined
+    const rec = data?.records[focus.index]
+    const pk = data && rec?.values?.[data.child.primaryKeyField || 'id']
+    return data && pk !== undefined && pk !== null && pk !== '' ? { table: data.child.name, pk: String(pk), label: rec?.recordLabel } : undefined
+  }
+
+  /** Opens the child row under the cursor in a new tab; with the cursor elsewhere, this record itself. */
+  openInNewTab(): void {
+    const child = this.childUnderCursor()
+    const target = child ?? (this.primaryKey !== undefined ? { table: this.tableName, pk: String(this.primaryKey), label: this.label } : undefined)
+    if (!target) return this.store.flash('no record to open')
+    openInNewTab(this.store, () => openRecord(this.store, target.table, target.pk, { label: target.label, ...(!child && this.tableVariant ? { tableVariant: this.tableVariant } : {}) }))
+  }
+
   /** Opens a child record with a cursor over its siblings, so PgDn steps through them. */
   openChild(group: AssociationGroup, index: number): void {
     const child = this.childMeta.get(group.table)
@@ -809,6 +920,36 @@ export class RecordScreen implements Screen {
     })
   }
 
+  /** The fields on the row under the cursor that hold a file (a BLOB in the record, or a FILE_DOWNLOAD). */
+  fileFields(): FieldMetaData[] {
+    const rec = this.record
+    const names = this.rowFields.get(this.list.current?.key ?? '') ?? []
+    return names.map((n) => this.meta?.fields[n] ?? this.fullMeta?.fields[n]).filter((f): f is FieldMetaData => Boolean(f && rec && (isBlob(rec, f) || valueText(f as FieldMeta, rec as never, {}).file)))
+  }
+
+  /** Views a file field: a stored BLOB at once, a FILE_DOWNLOAD after downloading it (no save dialog; the only copy kept is the temp one a default app needs). */
+  viewField(f: FieldMetaData): void {
+    if (!this.record) return
+    if (isBlob(this.record, f)) return viewBlob(this.store, this.record, this.tableName, String(this.primaryKey), f)
+    const file = valueText(f as FieldMeta, this.record as never, {}).file
+    if (!file) return this.store.flash(`${f.label} holds no file to view`)
+    if (!file.route) return this.store.message(`This file is outside the server: ${file.url ?? ''}`, 'info', 'View')
+    const route = file.route
+    this.store.run(this.store.client!.call('downloadRecordFieldFile', { path: { tableName: route.tableName, primaryKey: route.primaryKey, fieldName: route.fieldName, filename: route.filename } }), (r) => {
+      const bytes = r.bytes ?? new TextEncoder().encode(typeof r.data === 'string' ? r.data : JSON.stringify(r.data))
+      void viewFile(this.store, { name: file.fileName, bytes, contentType: r.contentType, save: () => this.download(f) }).catch((e) => this.store.error(e))
+    })
+  }
+
+  /** `o` and `V` on a file row: view it (a choice when the row has several files). False when the row holds none. */
+  viewRowFile(): boolean {
+    const files = this.fileFields()
+    if (!files.length) return false
+    if (files.length === 1) this.viewField(files[0]!)
+    else this.store.open(new ChoiceOverlay(this.store, 'View which file?', files.map((f) => ({ label: f.label, value: f, detail: cell(this.record, f.name) })), (f) => this.viewField(f)))
+    return true
+  }
+
   follow(fields: FieldMetaData[]): void {
     const go = (f: FieldMetaData) => {
       if (isBlob(this.record, f)) return saveBlob(this.store, this.record!, this.tableName, String(this.primaryKey), f)
@@ -838,6 +979,7 @@ export class RecordScreen implements Screen {
   }
 
   deleteRecord(): void {
+    if (this.deletedElsewhere) return this.store.flash('this record was already deleted')
     if (!permits(this.meta as never, 'delete')) return this.store.flash('you may not delete records of this table', 'error')
     this.store.confirm(`Delete ${this.meta?.label ?? this.tableName} ${this.primaryKey}${this.record?.recordLabel ? ` "${this.record.recordLabel}"` : ''}?`, () => {
       this.store.run(this.store.client!.remove(this.tableName, this.primaryKey), () => {
@@ -915,6 +1057,11 @@ export class RecordScreen implements Screen {
     this.progress?.cancel()
     this.presenceOff?.()
     this.presenceOff = undefined
+    this.liveOff?.()
+    this.liveOff = undefined
+    this.liveChannel = undefined
+    if (this.liveTimer) clearTimeout(this.liveTimer)
+    this.liveTimer = undefined
   }
 
   /** The names of the others viewing this record (presence; this client is not counted). */
@@ -984,7 +1131,7 @@ export class RecordScreen implements Screen {
       : widgetChild
         ? (this.newWidgetChildRefusal(widgetChild) ? null : 'NewChild')
         : (!permits(this.meta as never, 'insert') ? null : 'New')
-    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: assoc || widgetChild ? 'Filter' : null, 7: f7, 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
+    return { 3: null, 4: !permits(this.meta as never, 'edit') || this.deletedElsewhere ? null : 'Edit', 6: assoc || widgetChild ? 'Filter' : null, 7: f7, 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
   }
 
   onKey(key: Key): boolean {
@@ -1001,7 +1148,8 @@ export class RecordScreen implements Screen {
       return true
     }
     switch (key.name) {
-      case 'f4': if (this.primaryKey !== undefined) openForm(this.store, this.tableName, { mode: 'edit', primaryKey: this.primaryKey, tableVariant: this.tableVariant }); return true
+      case 'f4': if (this.deletedElsewhere) this.store.flash('this record was deleted: it cannot be edited', 'error')
+        else if (this.primaryKey !== undefined) openForm(this.store, this.tableName, { mode: 'edit', primaryKey: this.primaryKey, tableVariant: this.tableVariant }); return true
       case 'f7': {
         const a = this.currentAssociation()
         const w = !a ? this.currentWidgetChild() : undefined
@@ -1025,10 +1173,12 @@ export class RecordScreen implements Screen {
       case 'n': openForm(this.store, this.tableName, { mode: 'create' }); return true
       case 'r': this.refresh(); return true
       case 'l': this.list.current?.action?.(); return true
+      case 'O': this.openInNewTab(); return true
       case 'A': this.openAudits(); return true
       case 't': case 'C': case 'P': case 'T': case 'K': case 'W': return this.collabKey(ch)
       case 'D': this.openDeveloper(); return true
-      case 'V': this.showValue(); return true
+      case 'V': if (!this.viewRowFile()) this.showValue(); return true
+      case 'o': if (!this.viewRowFile()) this.store.flash('o views a file: move to a file field first'); return true
       case 'Z': {
         const entry = this.shareEntry()[0]
         if (!entry) return false
@@ -1057,6 +1207,7 @@ export class RecordScreen implements Screen {
       { section: 'Context', label: `New ${this.meta?.label ?? this.tableName}`, key: 'F7 n', run: () => openForm(this.store, this.tableName, { mode: 'create' }) },
       { section: 'Context', label: 'Next record', key: 'PgDn ] Ctrl+N', disabled: this.cursor ? undefined : 'not opened from a list', run: () => this.step(1) },
       { section: 'Context', label: 'Previous record', key: 'PgUp [', disabled: this.cursor ? undefined : 'not opened from a list', run: () => this.step(-1) },
+      { section: 'Context', label: this.childUnderCursor() ? 'Open the child row under the cursor in a new tab' : 'Open this record in a new tab', key: 'O', run: () => this.openInNewTab() },
       { section: 'Context', label: 'Refresh', key: 'F5 r', run: () => this.refresh() },
       ...this.shareEntry(),
       { section: 'Context', label: `View settings (columns, label width, child list rows${this.store.extensions.has('collaboration') ? ', collaboration panel' : ''})`, key: 'v', run: () => { const o = this.viewSettings(); if (o) this.store.open(o) } },
@@ -1067,9 +1218,14 @@ export class RecordScreen implements Screen {
       for (const r of (group.records as QueryRecord[]).slice(0, 30)) {
         for (const f of Object.values(child?.fields ?? {})) {
           const v = valueText(f as FieldMeta, r as never, {})
-          if (isBlob(r, f)) out.push({ section: 'Context', label: `Save ${f.label} of ${group.label} ${r.recordLabel ?? ''}`.trim(), run: () => saveBlob(this.store, r, group.table, String(r.values?.[child!.primaryKeyField] ?? ''), f) })
-          else if (v.file?.route) {
+          if (isBlob(r, f)) {
+            const childPk = String(r.values?.[child!.primaryKeyField] ?? '')
+            out.push({ section: 'Context', label: `View ${f.label} of ${group.label} ${r.recordLabel ?? ''}`.trim(), run: () => viewBlob(this.store, r, group.table, childPk, f) })
+            out.push({ section: 'Context', label: `Save ${f.label} of ${group.label} ${r.recordLabel ?? ''}`.trim(), run: () => saveBlob(this.store, r, group.table, childPk, f) })
+          } else if (v.file?.route) {
             const route = v.file.route
+            const fileName = v.file.fileName
+            out.push({ section: 'Context', label: `View ${f.label} of ${group.label} ${r.recordLabel ?? ''}`.trim(), detail: fileName, run: () => this.store.run(this.store.client!.call('downloadRecordFieldFile', { path: route }), (res) => { const b = res.bytes ?? new TextEncoder().encode(String(res.data ?? '')); void viewFile(this.store, { name: fileName, bytes: b, contentType: res.contentType }).catch((e) => this.store.error(e)) }) })
             out.push({ section: 'Context', label: `Save ${f.label} of ${group.label} ${r.recordLabel ?? ''}`.trim(), detail: v.file.fileName, run: () => saveFile(this.store, `Save ${v.file!.fileName}`, v.file!.fileName, (p) => this.store.run(this.store.client!.call('downloadRecordFieldFile', { path: route }), (res) => { const b = res.bytes ?? new TextEncoder().encode(String(res.data ?? '')); this.store.message(`Saved ${saveDownload(p, b, { explicit: true })} (${b.length} bytes).`) })) })
           }
         }
@@ -1090,8 +1246,13 @@ export class RecordScreen implements Screen {
       if (!this.record) break
       const v = valueText(f as FieldMeta, this.record as never, { tableNames })
       if (v.link) out.push({ section: 'Context', label: `Follow ${f.label}`, detail: cell(this.record, f.name), run: () => this.follow([f]) })
-      if (v.file) out.push({ section: 'Context', label: `Download ${f.label}`, detail: v.file.fileName, run: () => this.download(f) })
-      else if (isBlob(this.record, f)) out.push({ section: 'Context', label: `Save ${f.label}`, detail: blobText(this.record, f.name), run: () => saveBlob(this.store, this.record!, this.tableName, String(this.primaryKey), f) })
+      if (v.file) {
+        out.push({ section: 'Context', label: `View ${f.label}`, key: 'o', detail: v.file.fileName, run: () => this.viewField(f) })
+        out.push({ section: 'Context', label: `Download ${f.label}`, detail: v.file.fileName, run: () => this.download(f) })
+      } else if (isBlob(this.record, f)) {
+        out.push({ section: 'Context', label: `View ${f.label}`, key: 'o', detail: blobText(this.record, f.name), run: () => this.viewField(f) })
+        out.push({ section: 'Context', label: `Save ${f.label}`, detail: blobText(this.record, f.name), run: () => saveBlob(this.store, this.record!, this.tableName, String(this.primaryKey), f) })
+      }
       if (v.masked) out.push({ section: 'Context', label: `Reveal ${f.label}`, run: () => this.follow([f]) })
     }
     for (const p of this.recordProcesses()) out.push({ section: 'Context', label: `Run ${p.label} on this record`, run: () => openProcess(this.store, p.name, { recordIds: [String(this.primaryKey)] }) })
@@ -1135,13 +1296,14 @@ export class RecordScreen implements Screen {
     // dropped whole from the highest `drop` when the width is short (A and D first), never cut mid-key
     const hint: KeyToken[] = [
       ...(this.cursor ? [{ text: this.cursor.describe(), drop: 2 }, { text: 'PgDn/PgUp next/previous', drop: 1 }] : []),
-      { text: 'a actions', drop: 1 }, { text: 'V whole value', drop: 2 }, { text: 'A audits', drop: 3 }, { text: 'D developer', drop: 3 },
+      { text: 'a actions', drop: 1 }, { text: this.fileFields().length ? 'o views the file' : 'V whole value', drop: 2 }, { text: 'A audits', drop: 3 }, { text: 'D developer', drop: 3 },
       { text: `Enter follows ${glyphs().link} or opens a child`, drop: 2 }, { text: 'Esc back' },
     ]
     const collab = this.store.extensions.has('collaboration')
     const side = this.hasPanel(width)
     const listWidth = this.listWidth(width)
-    const listHeight = Math.max(1, height - 3 - (collab ? 1 : 0))
+    const notice = this.liveNotice
+    const listHeight = Math.max(1, height - 3 - (collab ? 1 : 0) - (notice ? 1 : 0))
     const state = collab ? this.collabState() : undefined
     const others = state?.everyone?.some((p) => !p.self) ?? false
     const strip = state ? fitStrip(stripSegments(state, side), width - 2) : []
@@ -1149,6 +1311,7 @@ export class RecordScreen implements Screen {
     const panel = side && state ? panelRows(state, PANEL_WIDTH - 1, listHeight) : []
     return (
       <Panel title={`${this.meta?.label ?? this.tableName} › ${this.title()}`} width={width} height={height} focused={focused}>
+        {notice ? <text flexShrink={0} wrapMode="none" fg={t.warn}>{pad(` ${notice.text}${this.deletedElsewhere ? '' : notice.reloaded ? ' · reloaded' : ' · R reloads'}`, width - 2)}</text> : null}
         {side && state ? (
           <box flexDirection="row" height={listHeight} flexShrink={0}>
             <box flexDirection="column" width={listWidth} flexShrink={0}>{this.list.view(listWidth, listHeight, focused)}</box>

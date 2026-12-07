@@ -26,6 +26,7 @@ const ANYWHERE: KeyRow[] = [
   ['F9', 'menu: areas, then their actions'],
   ['Ctrl+P  PrtSc', 'print what you see: a record sheet, a table list (all rows or this page), or the screen; Ctrl+P always works, Print Screen only where the terminal passes it on'],
   ['Ctrl+O', 'servers: switch, add, edit'],
+  ['Ctrl+T  Ctrl+W', 'new tab, close tab; Ctrl+PgUp/PgDn or Alt+←/→ switch (:tab N); O (Shift+o) opens the record under the cursor in a new tab'],
   ['F12  Ctrl+G', 'F12 assistant: show or hide the Assistant panel (this screen is the context); :ask <question>'],
   [':', 'command line; Tab completes, ↑↓ history, Ctrl+R searches it; :history lists all you did'],
   ['F10', 'quit, reset or cancel'],
@@ -71,6 +72,7 @@ export function helpKeyGroups(kind: string | undefined, singleKeys: boolean, scr
   const change: KeyRow[] = []
   if (kind === 'table' || kind === 'record' || kind === 'app' || kind === 'home' || kind === 'output' || kind === 'search') change.push(['F3  Enter', 'open, view'])
   if (kind === 'table' || kind === 'record') change.push(['F4  e', 'edit'], ['F7  n', 'new record'], ['F8  d', 'delete (asks)'], ['c', 'copy into a new record'])
+  if (kind === 'table') change.push(['Ctrl+E  i', 'edit the cell in place: Enter saves, Tab next cell, Esc cancels'], ['Ctrl+Z', 'undo the last saved change; :undo list shows 20'])
   if (kind === 'record') change.push([']  [  PgDn PgUp', 'next / previous record'])
   if (kind === 'form') change.push(['Ctrl+S', 'save'], ['Tab  ↑↓', 'next field'], ['Ctrl+E', 'edit a long value in $EDITOR'])
   if (kind === 'process') change.push(['Ctrl+S  F10', 'next step / submit'], ['Tab  ↑↓', 'next field'])

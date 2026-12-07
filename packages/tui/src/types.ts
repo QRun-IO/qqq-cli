@@ -33,6 +33,16 @@ export interface MenuEntry {
 }
 
 /**
+ * What a screen needs to be opened again in a later session (session.ts): enough to rebuild it
+ * through the navigation helpers, never its state. Screens that cannot be rebuilt return nothing.
+ */
+export type RestoreTarget =
+  | { kind: 'home' }
+  | { kind: 'app'; name: string }
+  | { kind: 'table'; table: string; filter?: unknown; sort?: { field: string; asc: boolean } }
+  | { kind: 'record'; table: string; pk: string; label?: string }
+
+/**
  * A screen on the navigation stack. The object is the route entry: its state (cursor, page,
  * filter, selection, scroll) lives here, not in React component state, so going back finds it
  * exactly as it was. Views read from it; key handlers mutate it and ask the store to repaint.
@@ -62,6 +72,8 @@ export interface Screen {
   capturesText?(): boolean
   /** The presence scope of the screen (`table:person`, `record:person:3`), for the collaboration slot. */
   presenceScope?(): string | undefined
+  /** How to open this screen again at the next start (session restore); undefined: skipped. */
+  restoreTarget?(): RestoreTarget | undefined
   /** The CLI command that shows the same thing, for copying. */
   cliEquivalent?(): string | undefined
   /** The view-settings dialog for this screen, when it has one. */

@@ -10,6 +10,7 @@
  */
 
 import { readConfig, resolveProfile, writeConfig, type Config } from '@qrun-io/qqq-core'
+import { readScreenReader } from './reader'
 import type { Target } from './store'
 
 /** The splash stays up at least this long (ms) so it never just flashes. */
@@ -78,9 +79,11 @@ export function writeSplash(on: boolean, env: NodeJS.ProcessEnv = process.env): 
 }
 
 /** Whether this run shows the splash: --no-splash (or QQQ_UI_NO_SPLASH=1) and the setting turn it off. */
-export function splashEnabled(args: { splash?: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
+export function splashEnabled(args: { splash?: boolean; screenReader?: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
   if (args.splash !== undefined) return args.splash
   if (env.QQQ_UI_NO_SPLASH === '1') return false
+  // the splash animates: a screen reader would announce every frame
+  if (args.screenReader ?? readScreenReader(env)) return false
   return readSplash(env)
 }
 

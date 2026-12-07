@@ -9,6 +9,7 @@
  * kernel's login fetch. Tests construct it with a fake fetch.
  */
 
+import { retryingFetch, type RetryInfo, type RetryOptions } from './retry'
 import { callOperation, getMetaData, getTableMetaData, type CallInput, type CallResult, type MetaDataDocument, type ProcessMeta, type QueryFilter, type QueryRecord } from '@qrun-io/qqq-core'
 
 export const TUI_VERSION = '0.1.0-dev'
@@ -94,20 +95,37 @@ export interface VersionInfo {
 
 export class TuiClient {
   readonly server: string
+  /** The fetch every request goes through: idempotent reads are retried on connection trouble (retry.ts). */
   readonly fetch: typeof fetch
+  /** The fetch as given, without retries. */
+  private readonly baseFetch: typeof fetch
+  private readonly retryOptions: RetryOptions | false
+  /** Told before each retry of a read (the store shows it on the status line). */
+  onRetry?: (info: RetryInfo) => void
   private readonly useCache: boolean
   private tableCache = new Map<string, TableMetaData>()
   private processCache = new Map<string, ProcessMeta>()
   metaDataFetchedAt?: number
 
-  constructor(options: { server: string; fetch: typeof fetch; useCache?: boolean }) {
+  constructor(options: { server: string; fetch: typeof fetch; useCache?: boolean; retry?: RetryOptions | false }) {
     this.server = options.server
-    this.fetch = options.fetch
+    this.baseFetch = options.fetch
+    this.retryOptions = options.retry ?? {}
+    const retry = this.retryOptions
+    this.fetch = retry === false ? options.fetch : retryingFetch(options.fetch, () => ({ ...retry, onRetry: (info) => (retry.onRetry ?? this.onRetry)?.(info) }))
     this.useCache = options.useCache ?? true
   }
 
+  /** Told after each record update or delete this client sends (the store uses it to tell its own change events from others'). */
+  onWrite?: (table: string, primaryKey: unknown) => void
+
   call(id: string, input: CallInput = {}): Promise<CallResult> {
-    return callOperation(this.server, id, input, this.fetch)
+    const result = callOperation(this.server, id, input, this.fetch)
+    if ((id === 'updateRecord' || id === 'deleteRecord') && input.path?.tableName !== undefined) {
+      const path = input.path as Record<string, unknown>
+      return result.then((r) => { this.onWrite?.(String(path.tableName), path.primaryKey); return r })
+    }
+    return result
   }
 
   async data<T = Json>(id: string, input: CallInput = {}): Promise<T> {
@@ -140,8 +158,11 @@ export class TuiClient {
 
   /** A client whose requests stop when the signal aborts (a screen that was left). */
   withSignal(signal: AbortSignal): TuiClient {
-    const base = this.fetch
-    return new TuiClient({ server: this.server, fetch: ((input: RequestInfo | URL, init?: RequestInit) => base(input, { ...init, signal })) as typeof fetch, useCache: this.useCache })
+    // built on the fetch as given, so retries are not stacked; a cancelled screen stops retrying
+    const base = this.baseFetch
+    const child = new TuiClient({ server: this.server, fetch: ((input: RequestInfo | URL, init?: RequestInit) => base(input, { ...init, signal })) as typeof fetch, useCache: this.useCache, retry: this.retryOptions === false ? false : { ...this.retryOptions, signal } })
+    child.onRetry = (info) => this.onRetry?.(info)
+    return child
   }
 
   clearCaches(): void {

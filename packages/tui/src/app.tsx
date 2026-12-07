@@ -3,9 +3,9 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
+import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from '@opentui/react'
 import { Component, useEffect, useReducer, type ReactNode } from 'react'
-import { FKeyZone, PaneZone, StatusZone, useMouseDispatcher } from './mouse/app-zones'
+import { FKeyZone, PaneZone, StatusZone, TabStripZone, useMouseDispatcher } from './mouse/app-zones'
 import { MouseCapture, MouseLayer, MouseRoot } from './mouse/zone'
 import { LOADING_LAYER } from './mouse/registry'
 import { LoadingDialog, loadingStatusText } from './overlays/loading'
@@ -13,6 +13,8 @@ import { presenceText, usePresence } from './presence'
 import { ShiftRow, barRows } from './keys/shift-row'
 import type { AppStore } from './store'
 import { breadcrumbs } from './breadcrumbs'
+import { syncReaderCursor } from './reader'
+import { layoutStrip, tabTitle } from './tabs'
 
 export { appPath, breadcrumbs } from './breadcrumbs'
 import { glyphs, theme } from './theme'
@@ -57,6 +59,25 @@ function TitleBar({ store, width }: { store: AppStore; width: number }) {
   const right = [others, store.status.user, store.status.alerts ? `alerts ${store.status.alerts}` : '', store.status.jobs !== 'n/a' && store.status.jobs !== '0' ? `jobs ${store.status.jobs}` : '', store.status.print ?? ''].filter(Boolean).join('  ') + ' '
   const room = Math.max(0, width - right.length)
   return <text flexShrink={0} wrapMode="none" fg={t.titleFg} bg={t.titleBg}>{pad(trunc(left, room), room) + trunc(right, width - room)}</text>
+}
+
+/** The tab strip (`1 Home │ 2 SO-1001 │ 3 Person`): one row under the title bar, only with two or more tabs. */
+function TabStrip({ store, width }: { store: AppStore; width: number }) {
+  const t = theme()
+  const ascii = glyphs().border !== undefined
+  // a tab with a form that has unsaved changes is marked with *
+  const labels = store.tabs.map((tab) => tabTitle(store, tab) + (tab.routes.some((s) => s.dirty?.()) ? ' *' : ''))
+  const layout = layoutStrip(labels, width, ascii ? '|' : '│')
+  const pieces: ReactNode[] = []
+  let at = 0
+  for (const span of layout.spans) {
+    if (span.from > at) pieces.push(<span key={`g${span.index}`} fg={t.statusFg} bg={t.statusBg}>{layout.text.slice(at, span.from)}</span>)
+    const active = span.index === store.activeTab
+    pieces.push(<span key={span.index} fg={active ? t.selFg : t.statusFg} bg={active ? t.selBg : t.statusBg}>{layout.text.slice(span.from, span.to)}</span>)
+    at = span.to
+  }
+  pieces.push(<span key="end" fg={t.statusFg} bg={t.statusBg}>{pad(layout.text.slice(at), width - at)}</span>)
+  return <TabStripZone store={store} layout={layout}><text flexShrink={0} wrapMode="none" bg={t.statusBg}>{pieces}</text></TabStripZone>
 }
 
 function StatusLine({ store, width }: { store: AppStore; width: number }) {
@@ -133,6 +154,13 @@ export function App({ store }: { store: AppStore }) {
     if (width !== store.width || height !== store.height) store.resize(width, height)
   }, [width, height, store])
   const mouse = useMouseDispatcher(store)
+  // screen-reader mode: after every frame (layout done) the real cursor goes to the start of the focused row
+  const renderer = useRenderer()
+  useEffect(() => {
+    const place = () => { syncReaderCursor(renderer) }
+    renderer.addPostProcessFn(place)
+    return () => renderer.removePostProcessFn(place)
+  }, [renderer])
   useKeyboard((key) => store.handleKey(key))
   usePaste((event) => store.handlePaste(new TextDecoder().decode(event.bytes)))
   const t = theme()
@@ -140,7 +168,9 @@ export function App({ store }: { store: AppStore }) {
   const h = Math.max(8, height)
   // the F-key bar: the primary row, and the Shift row under it with two rows (keys/shift-row.tsx)
   const rows = barRows(store, h)
-  const bodyHeight = h - 2 - rows
+  // the tab strip takes a row under the title bar while there are two or more tabs
+  const tabRow = store.tabs.length > 1 ? 1 : 0
+  const bodyHeight = h - 2 - rows - tabRow
   const assistant = store.assistantLayout()
   const full = assistant?.mode === 'full'
   const sidebarWidth = store.showSidebar && !full ? (w >= 160 ? 32 : 28) : 0
@@ -167,6 +197,7 @@ export function App({ store }: { store: AppStore }) {
     <MouseRoot dispatcher={mouse} press={store.pressKey}>
     <box flexDirection="column" overflow="hidden" width={w} height={h}>
       <TitleBar store={store} width={w} />
+      {tabRow === 1 && <TabStrip store={store} width={w} />}
       <box flexDirection="row" overflow="hidden" width={w} height={bodyHeight}>
         {sidebarWidth > 0 && store.sidebar && (
           <PaneZone store={store} pane="sidebar" width={sidebarWidth} height={bodyHeight}><ErrorBoundary resetKey={`sidebar:${retry}`} width={sidebarWidth} label="Apps">{store.sidebar.render(sidebarWidth, bodyHeight, store.focus === 'sidebar' && !top)}</ErrorBoundary></PaneZone>

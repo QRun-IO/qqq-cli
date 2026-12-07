@@ -20,6 +20,7 @@ import { theme } from '../theme'
 import type { MenuEntry } from '../types'
 import type { Row } from './list'
 import { LinesScreen } from './lines'
+import { guardSize, viewFile } from '../viewer/view-file'
 
 export type CollabView = 'comments' | 'attachments' | 'timeline' | 'tasks'
 
@@ -29,6 +30,8 @@ const when = (iso: string | undefined | null) => (iso ? displayDateTime(iso) : '
 /** A record's comments, attachments, timeline or tasks; `n` adds (a comment, an upload, a task). */
 export class CollabScreen extends LinesScreen {
   readonly kind = 'collab'
+  /** The attachments listed (by row key), for `o` and the View entries of the menu. */
+  private attachments = new Map<string, { id: number; fileName: string; size?: number }>()
 
   constructor(store: AppStore, readonly collab: RecordCollaboration, readonly view: CollabView, readonly recordLabel: string, private changed?: () => void) {
     super(store, `${TITLES[view]} · ${store.meta?.tables?.[collab.table]?.label ?? collab.table} ${recordLabel}`)
@@ -50,11 +53,13 @@ export class CollabScreen extends LinesScreen {
         }
       } else if (this.view === 'attachments') {
         const items = await c.attachments()
-        rows.push({ text: `${items.length} attachment${items.length === 1 ? '' : 's'}, newest first · Enter downloads · n uploads`, fg: t.dim })
+        rows.push({ text: `${items.length} attachment${items.length === 1 ? '' : 's'}, newest first · Enter: view, download, delete · o views · n uploads`, fg: t.dim })
+        this.attachments.clear()
         const blocked = uploadBlocked(this.store.client!.server, this.store.extensions.all().map((e) => e.name))
         rows.push(blocked ? { text: `  + Upload a file (${blocked})`, fg: t.dim, key: 'add', action: () => this.store.flash(blocked) } : { text: `  + Upload a file`, fg: t.acc, key: 'add', action: () => this.add() })
         for (const a of items) {
-          rows.push({ text: `  ${a.fileName ?? `attachment ${a.id}`}   ${a.sizeBytes !== undefined ? formatSize(a.sizeBytes) : ''}   ${a.createdByDisplayName ?? ''} · ${when(a.createDate)}${a.description ? ` · ${a.description}` : ''}`, key: `a:${a.id}`, action: () => this.attachmentActions(a.id!, a.fileName ?? `attachment-${a.id}`, Boolean(a.canDelete)) })
+          this.attachments.set(`a:${a.id}`, { id: a.id!, fileName: a.fileName ?? `attachment-${a.id}`, size: a.sizeBytes })
+          rows.push({ text: `  ${a.fileName ?? `attachment ${a.id}`}   ${a.sizeBytes !== undefined ? formatSize(a.sizeBytes) : ''}   ${a.createdByDisplayName ?? ''} · ${when(a.createDate)}${a.description ? ` · ${a.description}` : ''}`, key: `a:${a.id}`, action: () => this.attachmentActions(a.id!, a.fileName ?? `attachment-${a.id}`, Boolean(a.canDelete), a.sizeBytes) })
         }
       } else if (this.view === 'timeline') {
         const items = await c.timeline()
@@ -97,13 +102,15 @@ export class CollabScreen extends LinesScreen {
     s.open(new PromptOverlay(s, `Reply to ${author || 'the comment'}`, 'Enter posts the reply.', (body) => { if (body.trim()) s.run(this.collab.addComment(body.trim(), id), () => this.done('reply added')) }))
   }
 
-  attachmentActions(id: number, fileName: string, canDelete: boolean): void {
+  attachmentActions(id: number, fileName: string, canDelete: boolean, size?: number): void {
     const s = this.store
-    type A = 'download' | 'delete'
+    type A = 'view' | 'download' | 'delete'
     s.open(new ChoiceOverlay<A>(s, fileName, [
+      { label: 'View', value: 'view', detail: 'show it here, or open it with the default app' },
       { label: 'Download…', value: 'download', detail: 'choose where to save it' },
       { label: 'Delete', value: 'delete', disabled: canDelete ? undefined : 'you may not delete this attachment' },
     ], (a) => {
+      if (a === 'view') return viewAttachment(s, this.collab, id, fileName, size)
       if (a === 'download') return downloadAttachment(s, this.collab, id, fileName)
       s.confirm(`Delete the attachment ${fileName}?`, () => s.run(this.collab.deleteAttachment(id), () => this.done('attachment deleted')))
     }))
@@ -118,12 +125,20 @@ export class CollabScreen extends LinesScreen {
       this.add()
       return true
     }
+    if (this.store.singleKeys && (charOf(key) === 'o' || charOf(key) === 'V') && this.view === 'attachments') {
+      const a = this.attachments.get(this.list.current?.key ?? '')
+      if (a) viewAttachment(this.store, this.collab, a.id, a.fileName, a.size)
+      else this.store.flash('o views an attachment: move to one first')
+      return true
+    }
     return super.onKey(key)
   }
 
   menu(): MenuEntry[] {
     const add: Record<CollabView, string | undefined> = { comments: 'Add a comment', attachments: 'Upload a file', timeline: undefined, tasks: 'Add a task' }
+    const views: MenuEntry[] = this.view === 'attachments' ? [...this.attachments.values()].slice(0, 30).map((a) => ({ section: 'Context' as const, label: `View ${a.fileName}`, key: 'o', run: () => viewAttachment(this.store, this.collab, a.id, a.fileName, a.size) })) : []
     return [
+      ...views,
       ...(add[this.view] ? [{ section: 'Context' as const, label: `${add[this.view]}…`, key: 'n', run: () => this.add() }] : []),
       { section: 'Context', label: 'Refresh', key: 'F5', run: () => this.refresh() },
     ]
@@ -132,6 +147,15 @@ export class CollabScreen extends LinesScreen {
   hint(): string {
     return this.view === 'timeline' ? 'PgUp PgDn page · F5 refresh · Esc back' : 'Enter opens · n adds · PgUp PgDn page · F5 refresh · Esc back'
   }
+}
+
+/** Views an attachment: downloads it to memory (asking first above 20 MB), then draws, shows or opens it. */
+export function viewAttachment(store: AppStore, collab: RecordCollaboration, id: number, fileName: string, size?: number): void {
+  guardSize(store, fileName, size, () => {
+    store.run(collab.download(id), ({ bytes }) => {
+      void viewFile(store, { name: fileName, bytes, save: () => downloadAttachment(store, collab, id, fileName) }).catch((e) => store.error(e))
+    })
+  })
 }
 
 /** Downloads an attachment to a place chosen in the file navigator (or the download folder when downloads are silent). */

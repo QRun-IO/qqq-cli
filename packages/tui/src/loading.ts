@@ -94,6 +94,8 @@ export interface LoadPart {
   /** How long it took, once settled. */
   ms?: number
   error?: string
+  /** Set while the request is being sent again after connection trouble: `2/3`. */
+  retry?: string
 }
 
 /** The parts of one load of one screen. A new load (another record, a refresh) is a new LoadProgress. */
@@ -126,6 +128,7 @@ export class LoadProgress {
       settled = true
       part.ms = this.now() - part.startedAt
       part.state = error === undefined ? 'done' : 'failed'
+      part.retry = undefined
       if (error !== undefined) part.error = error instanceof Error ? error.message : String(error)
       this.check()
       this.onChange()
@@ -136,6 +139,16 @@ export class LoadProgress {
   track<T>(label: string, work: Promise<T>): Promise<T> {
     const end = this.begin(label)
     return work.then((v) => { end(); return v }, (e: unknown) => { end(e ?? 'failed'); throw e })
+  }
+
+  /**
+   * A read is being retried (client.onRetry). The client does not say which part it belongs to, so
+   * every part still loading shows the retry; it goes away when the part settles.
+   */
+  retrying(attempt: number, max: number): void {
+    if (this.finishedAt !== undefined) return
+    for (const p of this.parts) if (p.state === 'loading') p.retry = `${attempt}/${max}`
+    this.onChange()
   }
 
   /** The screen has started every part: the load finishes when they have all settled. */

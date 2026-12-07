@@ -17,6 +17,7 @@ import { cell, errorText, pad, trunc, hintLine } from '../util/text'
 import { FormEditor } from './form'
 import { Panel } from './list'
 import { history, processEvent } from '../history/record'
+import { LoadProgress } from '../loading'
 
 class Cancelled extends Error {
   constructor() {
@@ -100,6 +101,7 @@ export class ProcessScreen implements Screen {
 
   dispose(): void {
     this.cancelled = true
+    this.loadState?.cancel()
     this.pending?.reject(new Cancelled())
     this.pending = undefined
   }
@@ -113,7 +115,11 @@ export class ProcessScreen implements Screen {
     const base = this.store.client!.fetch
     return (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (this.cancelled) throw new Cancelled()
-      const response = await base(input, init)
+      // init and each submitted step are parts of a load; polling a running step is the job's own progress
+      const url = String(input instanceof Request ? input.url : input)
+      const call = init?.method === 'POST' ? /\/processes\/[^/]+\/(init|[^/]+\/step\/([^/?]+))(?:\?|$)/.exec(url) : null
+      const end = call ? this.openProgress().begin(call[2] ? `Step ${decodeURIComponent(call[2])}` : `Starting ${this.title()}`) : undefined
+      const response = await base(input, init).then((r) => { end?.(r.ok ? undefined : new Error(`HTTP ${r.status}`)); return r }, (e: unknown) => { end?.(e ?? 'failed'); throw e })
       if (!this.processUUID && /\/processes\//.test(String(input instanceof Request ? input.url : input))) {
         try {
           const body = await response.clone().json() as { processUUID?: string }
@@ -126,7 +132,34 @@ export class ProcessScreen implements Screen {
     }) as typeof fetch
   }
 
+  /**
+   * The requests made before the person sees a step (the definition, the check of the input records,
+   * init, a submitted step's call) as parts of one load. It closes when a form or result is shown
+   * or the run goes to the background: a running step shows the job's own progress, not this.
+   */
+  loadState?: LoadProgress
+  private progressOpen = false
+
+  loadProgress(): LoadProgress | undefined {
+    return this.loadState
+  }
+
+  private openProgress(): LoadProgress {
+    if (this.loadState && this.progressOpen) return this.loadState
+    this.loadState?.cancel()
+    const progress = new LoadProgress(this.title(), () => { if (this.loadState === progress) this.store.bump() }, Date.now, { tick: this.store.liveTimers ? 100 : undefined })
+    this.loadState = progress
+    this.progressOpen = true
+    return progress
+  }
+
+  private closeProgress(): void {
+    if (this.progressOpen) this.loadState?.close()
+    this.progressOpen = false
+  }
+
   start(): void {
+    this.progressOpen = false
     this.phase = 'starting'
     this.cancelled = false
     this.processUUID = undefined
@@ -136,9 +169,11 @@ export class ProcessScreen implements Screen {
     this.started = Date.now()
     this.finished = undefined
     const client = this.store.client!
+    const progress = this.openProgress()
     const work = async () => {
-      this.meta = await client.processMeta(this.processName)
-      await checkInputRecords(this.meta, this.options.recordIds?.length ? { ids: this.options.recordIds } : this.options.filter ? { filter: this.options.filter } : undefined, (f) => client.count(this.meta!.tableName ?? '', f as QueryFilter))
+      this.meta = await progress.track('Process definition', client.processMeta(this.processName))
+      progress.title = this.title()
+      await checkInputRecords(this.meta, this.options.recordIds?.length ? { ids: this.options.recordIds } : this.options.filter ? { filter: this.options.filter } : undefined, (f) => progress.track('Count of the input records', client.count(this.meta!.tableName ?? '', f as QueryFilter)))
       this.store.remember({ kind: 'process', name: this.processName, label: this.meta.label ?? this.processName })
       return runProcess({
         baseUrl: client.server,
@@ -159,23 +194,27 @@ export class ProcessScreen implements Screen {
             this.progress = {}
             this.note(`step ${e.step}`)
           } else if (e.phase === 'running') {
+            this.closeProgress()
             this.phase = 'running'
             this.progress = { message: e.message, current: e.current, total: e.total }
           }
           this.store.bump()
         },
         provide: (context) => {
+          this.closeProgress()
           this.showScreen(context.screen)
           this.backStep = context.backStep
           return this.provide(context.step, context.fields, context.values, context.response.values ?? {})
         },
         present: (context) => {
+          this.closeProgress()
           this.showScreen(context.screen)
           this.note(`${context.step.label ?? context.step.name}${context.isLast ? '' : ' (shown)'}`)
         },
       })
     }
     work().then((outcome) => {
+      this.closeProgress()
       if (outcome.lastScreen) this.showScreen(outcome.lastScreen)
       this.result = { values: outcome.values, lastStep: outcome.lastStep }
       this.phase = 'done'
@@ -185,6 +224,7 @@ export class ProcessScreen implements Screen {
       if (this.options.autoDownload && this.downloads.length) this.saveDownloadFile()
       this.store.bump()
     }).catch((e) => {
+      this.closeProgress()
       if (e instanceof Cancelled || this.cancelled) {
         this.phase = 'cancelled'
       } else {
