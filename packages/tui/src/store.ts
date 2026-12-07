@@ -17,6 +17,7 @@ import { charOf, isPrintable, normalizeKeypad, type Key } from './keys'
 import { bankKey, legacyProfile, shiftNumber, type LegacyProfile } from './keys/fkeys'
 import { ChoiceOverlay, ConfirmOverlay, CliCommandOverlay, MessageOverlay } from './overlays/basic'
 import { Extensions } from './extensions'
+import { DEFAULT_LOAD_SETTINGS, loadDisplay, type LoadSettings } from './loading'
 import { PrintTracker, printScreen } from './printing'
 import { collaborationPresence, presenceSource, setPresenceSource } from './presence'
 import { realtimeEvents } from './saver/model'
@@ -40,6 +41,8 @@ export interface Settings {
   copyCli?: boolean
   /** The F-key bar: one row, two rows (primary and Shift), or auto (two from 30 lines); keys/shift-bank.ts. */
   fkeyBar?: 'one' | 'two' | 'auto'
+  /** How a screen's load shows (ui.loading): a dialog, a status-line bar or nothing, optionally only when slow. */
+  loading?: LoadSettings
 }
 
 export interface Status {
@@ -130,6 +133,8 @@ export class AppStore {
   private shiftRowTimer?: ReturnType<typeof setTimeout>
   private listeners = new Set<Listener>()
   private timers: Array<ReturnType<typeof setInterval>> = []
+  /** Timers run (the clock, the ping; screens' repaint while loading); off in tests. */
+  readonly liveTimers: boolean
   private streamAbort?: AbortController
   private readonly quitImpl: () => void
   private paintQueued = false
@@ -144,6 +149,7 @@ export class AppStore {
       server: options.target?.server ?? '', profile: options.target?.name ?? '', user: '', auth: '', apiVersion: '…', pingMs: null,
       stream: 'off', lastEvent: 'no events yet', jobs: 'n/a', build: options.build ?? 'dev', clock: clock(),
     }
+    this.liveTimers = Boolean(options.timers)
     this.printTracker = new PrintTracker(this, 1000, Boolean(options.timers))
     if (options.timers) this.startClock()
   }
@@ -323,6 +329,12 @@ export class AppStore {
   }
 
   /** A short note in the status area that fades on its own. */
+  /** How the current screen's load shows now (Settings > Loading progress): dialog, status-line bar, or nothing. */
+  loadingDisplay(now: number = Date.now()): 'modal' | 'bar' | undefined {
+    if (this.focus !== 'content' && this.focus !== 'sidebar') return undefined
+    return loadDisplay(this.screen?.loadProgress?.(), this.settings.loading ?? DEFAULT_LOAD_SETTINGS, now)
+  }
+
   flash(text: string, kind: 'info' | 'error' = 'info'): void {
     this.flashText = { text, kind, at: Date.now() }
     this.bump()
@@ -407,6 +419,13 @@ export class AppStore {
     const top = this.overlays[this.overlays.length - 1]
     if (top) {
       top.onKey(key)
+      return
+    }
+    // the loading dialog is modal: Esc hides it (the status line keeps the progress), F10 still quits
+    if (this.loadingDisplay() === 'modal') {
+      if (key.name === 'escape') {
+        this.screen!.loadProgress!()!.dismissed = true
+      } else if (key.name === 'f10') this.requestQuit()
       return
     }
     const screen = this.screen

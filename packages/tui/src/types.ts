@@ -5,6 +5,7 @@
 
 import type { ReactNode } from 'react'
 import type { Key } from './keys'
+import type { LoadProgress } from './loading'
 
 /** A function-key label for the bar: a string, or null when the key does nothing here (the label is hidden). */
 export type FKeyLabels = Partial<Record<number, string | null>>
@@ -51,6 +52,8 @@ export interface Screen {
   dirty?(): boolean
   /** Work in progress (a running process): quitting warns. */
   busy?(): boolean
+  /** The progress of the screen's current load (its parts: record, child lists, widgets…), shown per Settings > Loading progress. */
+  loadProgress?(): LoadProgress | undefined
   /** Called when this screen is on top again after a screen above it closed. */
   resume?(): void
   refresh?(): void

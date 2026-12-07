@@ -11,6 +11,7 @@ import { PICK_HINT, SPLASH_MIN_MS, planBoot, splashEnabled, type BootPlan } from
 import { installCommands } from './commands'
 import { readMouse } from './mouse/settings'
 import { readFKeyBar } from './keys/shift-bank'
+import { readLoadSettings } from './loading'
 import { ProfileFormOverlay, ServersOverlay } from './overlays/servers'
 import { ServersModel } from './servers'
 import { SignInScreen, type SignInDeps } from './screens/signin'
@@ -91,7 +92,7 @@ export function boot(options: BootOptions): AppStore {
   }
   setBrand(resolveBrand({ flag: args.brand, profile: target?.name }))
   const theme = (args.theme && THEMES[args.theme] ? args.theme : undefined) ?? readTheme(target?.name) ?? DEFAULT_THEME
-  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, mouse: args.mouse ?? readMouse(), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar() }, quit: options.quit, build: options.build, target, timers: options.timers })
+  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, mouse: args.mouse ?? readMouse(), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar(), loading: readLoadSettings() }, quit: options.quit, build: options.build, target, timers: options.timers })
   let secrets: SecretStore | undefined
   const secretsFn = options.secrets ?? (() => (secrets ??= defaultSecretStore()))
   setSecretStoreFactory(secretsFn)

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { createProgram, runCli } from '@qrun-io/qqq-cli/program'
 import { setMouseSetting } from './mouse/settings'
 import { readSplash, setSplashSetting } from './boot-plan'
+import { DEFAULT_LOAD_SETTINGS, LOAD_MODES, applyLoadingArgs, describeLoadMode, describeLoadSettings, formatMs, parseSlowMs, writeLoadSettings, type LoadMode, type LoadSettings } from './loading'
 import { THEMES } from './theme'
 import { configDir, metaHelp, processHelp, tableHelp, applyLiveFix, checkEnvironment, formatReport, buildFilter, readFilePreferences, startDirForSave, startDirForUpload, writeFilePreferences, hasPin, readConfig, readRecents, removePin, setPin, writeConfig, writeIdleMinutes, writeTheme, readIdleMinutes, type QueryFilter } from '@qrun-io/qqq-core'
 import { realtimeEvents } from './saver/model'
@@ -58,7 +59,7 @@ const NOUNS: Record<string, string[]> = {
   apps: [], whoami: [], search: [], 'help-search': [],
 }
 
-const TUI_COMMANDS = ['quit', 'home', 'reset', 'tags', 'audits', 'dev', 'actions', 'back', 'help', 'menu', 'goto', 'view', 'theme', 'ascii', 'linear', 'mouse', 'splash', 'shortcuts', 'lock', 'saver', 'pin', 'idle', 'refresh', 'filter', 'export', 'jobs', 'printjobs', 'print', 'profile', 'servers', 'server', 'signout', 'connection', 'open', 'record', 'app', 'sql', 'ask', 'dates', 'history', 'fkeys']
+const TUI_COMMANDS = ['quit', 'home', 'reset', 'tags', 'audits', 'dev', 'actions', 'back', 'help', 'menu', 'goto', 'view', 'theme', 'ascii', 'linear', 'mouse', 'splash', 'shortcuts', 'lock', 'saver', 'pin', 'idle', 'refresh', 'filter', 'export', 'jobs', 'printjobs', 'print', 'profile', 'servers', 'server', 'signout', 'connection', 'open', 'record', 'app', 'sql', 'ask', 'dates', 'history', 'fkeys', 'loading']
 
 /** One line on each TUI command, for the `:` line's completion popup. */
 export const TUI_COMMAND_HELP: Record<string, string> = {
@@ -68,7 +69,7 @@ export const TUI_COMMAND_HELP: Record<string, string> = {
   shortcuts: 'single-key shortcuts on or off', lock: 'lock the screen', pin: 'set or remove the lock PIN', idle: 'screen saver after idle minutes', refresh: 'reload this screen',
   filter: 'filter the grid (grammar)', export: 'export the grid or result', jobs: 'your jobs', printjobs: 'print jobs', print: 'print what you see (or :print <printer>)', profile: 'switch profile', servers: 'saved servers (Ctrl+O)',
   history: 'everything you did (CLI and TUI)', server: 'connect to a server URL', signout: 'sign out', connection: 'connection details', open: 'open a table', record: 'open a record by key', app: 'open an app',
-  sql: 'SQL Runner (statement to run, open <notebook id>)', ask: 'show or hide the Assistant panel (F12, Ctrl+G); with a question, asks it about this screen', saver: 'the screen saver', doctor: 'check the terminal', views: 'saved views of this table', share: 'share this record', helpkeys: 'help-authoring mode', fkeys: 'F-key bar: one row, two rows (with the Shift bank) or auto',
+  sql: 'SQL Runner (statement to run, open <notebook id>)', ask: 'show or hide the Assistant panel (F12, Ctrl+G); with a question, asks it about this screen', saver: 'the screen saver', doctor: 'check the terminal', views: 'saved views of this table', share: 'share this record', helpkeys: 'help-authoring mode', fkeys: 'F-key bar: one row, two rows (with the Shift bank) or auto', loading: 'loading progress: dialog, bar or off; always or only when slow (slow 1.5s)',
 }
 
 /** CLI commands the `:` line does not offer (they make no sense inside the TUI). */
@@ -437,6 +438,12 @@ export class Commands implements CommandsLike {
           if (!FKEY_BAR_MODES.includes(mode)) return fail('fkeys one|two|auto')
           return setFKeyBar(s, mode)
         }
+        case 'loading': {
+          if (!rest.length) return s.flash(`loading progress: ${describeLoadSettings(s.settings.loading ?? DEFAULT_LOAD_SETTINGS)} · :loading dialog|bar|off, always|slow [ms]`)
+          const next = applyLoadingArgs(s.settings.loading ?? DEFAULT_LOAD_SETTINGS, rest)
+          if (typeof next === 'string') return fail(next)
+          return this.setLoading(next)
+        }
         case 'server': return rest[0] ? this.switchServer(rest[0]) : fail('server <url>')
         case 'signout': return this.signOut()
         case 'connection': return this.connection()
@@ -537,6 +544,19 @@ export class Commands implements CommandsLike {
     const code = await runCli([...globals, ...argv], { stdout: (t) => screen.append(t), stderr: (t) => screen.append(t, true), isTTY: true })
     screen.done(code)
     if (code !== 0) this.lastFailed = line
+  }
+
+  /** Settings > Loading progress and `:loading`: applies now and saves it for next time. */
+  setLoading(next: LoadSettings): void {
+    const s = this.store
+    s.settings.loading = next
+    s.bump()
+    try {
+      writeLoadSettings(next)
+    } catch (e) {
+      return s.error(e)
+    }
+    s.flash(`loading progress: ${describeLoadSettings(next)} (saved)`)
   }
 
   // ---- settings and connection ----
@@ -801,6 +821,14 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Settings', label: `Linear layout: ${s.settings.linear ? 'on' : 'off'}`, command: `linear ${s.settings.linear ? 'off' : 'on'}`, run: () => { s.settings.linear = !s.settings.linear; s.bump() } })
     out.push({ id: 'settings:mouse', section: 'Settings', label: `Mouse: ${s.settings.mouse ? 'on' : 'off'}`, command: `mouse ${s.settings.mouse ? 'off' : 'on'}`, detail: s.settings.mouse ? 'off restores plain terminal text selection' : undefined, run: () => setMouseSetting(s, !s.settings.mouse) })
     out.push({ id: 'settings:fkeys', section: 'Settings', label: `F-key bar: ${s.settings.fkeyBar ?? 'auto'}`, command: 'fkeys one|two|auto', detail: describeFKeyBar(s.settings.fkeyBar ?? 'auto'), run: () => s.open(new ChoiceOverlay<FKeyBarMode>(s, 'F-key bar', FKEY_BAR_MODES.map((m) => ({ label: m, value: m, detail: describeFKeyBar(m) })), (m) => setFKeyBar(s, m), 'Enter chooses')) })
+    const loading = s.settings.loading ?? DEFAULT_LOAD_SETTINGS
+    out.push({ id: 'settings:loading', section: 'Settings', label: `Loading progress: ${loading.mode === 'modal' ? 'dialog' : loading.mode}`, command: 'loading dialog|bar|off', detail: describeLoadMode(loading.mode), run: () => s.open(new ChoiceOverlay<LoadMode>(s, 'Loading progress', LOAD_MODES.map((m) => ({ label: m === 'modal' ? 'dialog' : m, value: m, detail: describeLoadMode(m) })), (m) => this.setLoading({ ...loading, mode: m }), 'while a screen loads its parts (a record: its child lists, widgets…)', LOAD_MODES.indexOf(loading.mode))) })
+    out.push({ id: 'settings:loading-when', section: 'Settings', label: `Loading progress shows: ${loading.onlyWhenSlow ? 'only when slow' : 'always'}`, command: 'loading always|slow', disabled: loading.mode === 'off' ? 'loading progress is off' : undefined, run: () => s.open(new ChoiceOverlay<boolean>(s, 'Show loading progress', [{ label: 'only when a page is slow', value: true, detail: `after ${formatMs(loading.slowMs)}` }, { label: 'always', value: false, detail: 'from the first request' }], (slow) => this.setLoading({ ...loading, onlyWhenSlow: slow }), '', loading.onlyWhenSlow ? 0 : 1)) })
+    out.push({ id: 'settings:loading-slow', section: 'Settings', label: `Slow page means: over ${formatMs(loading.slowMs)}`, command: 'loading slow <ms>', disabled: loading.mode === 'off' ? 'loading progress is off' : !loading.onlyWhenSlow ? 'loading progress shows always' : undefined, run: () => s.open(new PromptOverlay(s, 'A page is slow after', 'milliseconds (750) or seconds (1.5s)', (v) => {
+      const ms = parseSlowMs(v)
+      if (ms === undefined) return s.flash('a number of milliseconds (750) or seconds (1.5s)', 'error')
+      this.setLoading({ ...loading, onlyWhenSlow: true, slowMs: ms })
+    }, String(loading.slowMs))) })
     const splash = readSplash()
     out.push({ id: 'settings:splash', section: 'Settings', label: `Splash on start: ${splash ? 'on' : 'off'}`, command: `splash ${splash ? 'off' : 'on'}`, detail: 'Query and the boot steps while qqq ui starts', run: () => setSplashSetting(s, !splash) })
     out.push({ section: 'Settings', label: `ASCII glyphs: ${s.settings.ascii ? 'on' : 'off'}`, command: `ascii ${s.settings.ascii ? 'off' : 'on'}`, run: () => s.setAscii(!s.settings.ascii) })

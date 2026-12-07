@@ -5,6 +5,14 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+### Added
+
+- **Loading progress in `qqq ui`:** a record shows the progress of each part it loads (definition, record, each child list and widget section, tags, collaboration), with times and failures, as a dialog in the middle of the screen, a bar on the status line, or not at all (Settings > Loading progress, `:loading dialog|bar|off`). By default it shows only when the page takes over 750 ms (`:loading always`, `:loading slow 1.5s`). Esc hides the dialog for that load and the status line keeps the progress. Saved in `ui.loading`; `QQQ_UI_LOADING` overrides it for one run.
+
+### Changed
+
+- A record loads its child tables' definitions together instead of one after another.
+
 ## [1.1.4] - 2026-12-06
 
 Patch release making a record's child lists in `qqq ui` lead to all of their records. Packages: `@qrun-io/qqq-cli` 1.1.4 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

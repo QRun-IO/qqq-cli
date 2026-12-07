@@ -31,6 +31,8 @@ export function isolate(): void {
   delete process.env.QQQ_TOKEN
   delete process.env.QQQ_PROFILE
   delete process.env.QQQ_SERVER
+  // the loading dialog would take keys from a test whose load is slow on a busy machine (loading.test.tsx turns it on)
+  process.env.QQQ_UI_LOADING = 'off'
   upsertProfile('fake', { server: 'http://fake.test' })
 }
 

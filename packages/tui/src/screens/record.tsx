@@ -7,6 +7,7 @@ import { exportFileName, FormSession, notEditableMessage, dynamicFormFields, dyn
 import { openShareDialog, shareState } from '../overlays/share'
 import { FieldsFormScreen } from './fields-form'
 import { WidgetView } from '../widget-view'
+import { LoadProgress } from '../loading'
 import { saveFile } from '../overlays/files-helpers'
 import { actionsOverlay } from '../overlays/actions'
 import { TagOverlay, collaborationOf } from '../overlays/tags'
@@ -160,26 +161,35 @@ export class RecordScreen implements Screen {
     return `table get ${this.tableName} ${this.primaryKey}`
   }
 
+  /** The current load's parts (Settings > Loading progress shows them while the record loads). */
+  progress?: LoadProgress
+
+  loadProgress(): LoadProgress | undefined {
+    return this.progress
+  }
+
   load(): void {
     const client = this.store.client!
     const gen = ++this.generation
+    this.progress?.cancel()
+    const progress = new LoadProgress(this.label ?? this.primaryKey ?? this.tableName, () => { if (this.progress === progress) this.store.bump() }, Date.now, { tick: this.store.liveTimers ? 100 : undefined })
+    this.progress = progress
     const work = async () => {
-      this.meta ??= await client.tableMeta(this.tableName)
-      if (this.cursor && this.primaryKey === undefined) this.primaryKey = String(this.cursor.keyOf(await this.cursor.current()) ?? '')
+      if (!this.meta) this.meta = await progress.track('Table definition', client.tableMeta(this.tableName))
+      if (this.cursor && this.primaryKey === undefined) this.primaryKey = String(this.cursor.keyOf(await progress.track('Position in the list', this.cursor.current())) ?? '')
       if (this.primaryKey === undefined || this.primaryKey === '') throw new Error('no record')
-      const record = await client.record(this.tableName, this.primaryKey, Boolean(this.meta.associations?.length), this.tableVariant)
-      await this.loadJoinedFields(record)
-      // child tables three levels down (pets, then each pet's notes), for nested child lists
+      const lists = this.meta.associations?.length ?? 0
+      const record = await progress.track(lists ? `Record and its child records (${lists} list${lists === 1 ? '' : 's'})` : 'Record', client.record(this.tableName, this.primaryKey, lists > 0, this.tableVariant))
+      progress.title = String(record.recordLabel ?? progress.title)
+      await this.loadJoinedFields(record, progress)
+      // child tables three levels down (pets, then each pet's notes), for nested child lists; each level's definitions load together
       let level: TableMetaData[] = [this.meta]
       for (let depth = 0; depth < 3 && level.length; depth++) {
-        const next: TableMetaData[] = []
-        for (const m of level) for (const a of m.associations ?? []) {
-          if (this.childMeta.has(a.associatedTableName)) continue
-          const cm = await client.tableMeta(a.associatedTableName)
-          this.childMeta.set(a.associatedTableName, cm)
-          next.push(cm)
-        }
-        level = next
+        const wanted = new Map<string, string>()
+        for (const m of level) for (const a of m.associations ?? []) if (!this.childMeta.has(a.associatedTableName)) wanted.set(a.associatedTableName, a.label ?? a.associatedTableName)
+        const loaded = await Promise.all([...wanted].map(([name, label]) => progress.track(`Child table definition: ${label}`, client.tableMeta(name)).then((cm) => [name, cm] as const)))
+        for (const [name, cm] of loaded) this.childMeta.set(name, cm)
+        level = loaded.map(([, cm]) => cm)
       }
       return record
     }
@@ -189,13 +199,15 @@ export class RecordScreen implements Screen {
       this.error = undefined
       this.label = record.recordLabel
       this.store.remember({ kind: 'record', table: this.tableName, key: this.primaryKey, label: record.recordLabel ?? String(this.primaryKey) })
-      this.loadWidgets()
-      this.loadTags()
-      this.loadCollab()
+      this.loadWidgets(progress)
+      this.loadTags(progress)
+      this.loadCollab(progress)
+      progress.close()
       this.build()
       this.store.bump()
     }).catch((e) => {
       if (gen !== this.generation) return
+      progress.close()
       this.error = errorText(e)
       this.build()
       this.store.bump()
@@ -206,7 +218,7 @@ export class RecordScreen implements Screen {
   fullMeta?: TableMetaData
 
   /** Section fields from readable exposed joins: read through a query with those joins for this record. */
-  async loadJoinedFields(record: QueryRecord): Promise<void> {
+  async loadJoinedFields(record: QueryRecord, progress?: LoadProgress): Promise<void> {
     const meta = this.meta!
     const qualified = [...new Set((meta.sections ?? []).flatMap((x) => x.fieldNames ?? []).filter((n) => n.includes('.') && !meta.fields[n]))]
     const joins = exposedJoins(meta as never, this.store.meta?.tables as never)
@@ -217,7 +229,8 @@ export class RecordScreen implements Screen {
     if (!wanted.length) return
     const plan = planJoins(joins, { columns: wanted })
     const filter = { criteria: [{ fieldName: meta.primaryKeyField, operator: 'EQUALS', values: [String(this.primaryKey)] }], booleanOperator: 'AND', limit: 1 }
-    const rows = ((await this.store.client!.data<{ records?: QueryRecord[] }>('queryTable', { path: { tableName: this.tableName }, query: this.tableVariant ? { tableVariant: this.tableVariant } : undefined, json: { filter, joins: plan.joins } })).records ?? [])
+    const query = this.store.client!.data<{ records?: QueryRecord[] }>('queryTable', { path: { tableName: this.tableName }, query: this.tableVariant ? { tableVariant: this.tableVariant } : undefined, json: { filter, joins: plan.joins } })
+    const rows = ((await (progress ? progress.track('Joined fields', query) : query)).records ?? [])
     const row = rows[0]
     if (!row) return
     for (const n of wanted) {
@@ -256,7 +269,7 @@ export class RecordScreen implements Screen {
   /** Section widgets with their controls (dropdowns, export, setup editors), by widget name. */
   widgetViews = new Map<string, WidgetView>()
 
-  loadWidgets(): void {
+  loadWidgets(progress?: LoadProgress): void {
     const pk = this.primaryKey
     for (const s of this.meta?.sections ?? []) {
       if (!s.widgetName) continue
@@ -276,7 +289,8 @@ export class RecordScreen implements Screen {
         },
       })
       this.widgetViews.set(name, view)
-      void view.load()
+      const end = progress?.begin(s.label ?? name)
+      view.load().then(() => end?.(view.error), (e: unknown) => end?.(e ?? 'failed'))
     }
   }
 
@@ -843,11 +857,12 @@ export class RecordScreen implements Screen {
   /** The record's tags (collaboration extension), shown under the header. */
   tags?: TagEntry[]
 
-  loadTags(): void {
+  loadTags(progress?: LoadProgress): void {
     const collab = collaborationOf(this.store)
     const pk = this.primaryKey
     if (!collab || pk === undefined) return
-    collab.recordTags(this.tableName, pk).then((t) => {
+    const tags = collab.recordTags(this.tableName, pk)
+    ;(progress ? progress.track('Tags', tags) : tags).then((t) => {
       if (this.primaryKey !== pk) return
       this.tags = t
       this.build()
@@ -881,13 +896,14 @@ export class RecordScreen implements Screen {
     return new RecordCollaboration(this.store.extensions.registry, client, this.tableName, this.primaryKey)
   }
 
-  loadCollab(): void {
+  loadCollab(progress?: LoadProgress): void {
     const c = this.collab()
     if (!c) return
     // who else is viewing comes from the presence source; the line redraws when it changes
     this.presenceOff ??= presenceSource().subscribe(() => { this.build(); this.store.bump() })
     const pk = this.primaryKey
-    c.summary().then((sum) => {
+    const summary = c.summary()
+    ;(progress ? progress.track('Comments, files, tasks and followers', summary) : summary).then((sum) => {
       if (pk !== this.primaryKey) return
       this.collabSummary = sum
       this.build()
@@ -896,6 +912,7 @@ export class RecordScreen implements Screen {
   }
 
   dispose(): void {
+    this.progress?.cancel()
     this.presenceOff?.()
     this.presenceOff = undefined
   }

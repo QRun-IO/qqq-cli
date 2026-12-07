@@ -14,13 +14,13 @@ import type { AppStore } from '../store'
 import { MouseDispatcher } from './dispatch'
 import { fkeyAt } from './hit'
 import { key, wheelAsKeys } from './keys'
-import { LOCK_LAYER } from './registry'
+import { LOADING_LAYER, LOCK_LAYER } from './registry'
 import { Zone } from './zone'
 
 /** One dispatcher per App: the live layer follows the store's dialogs and lock screen. */
 export function useMouseDispatcher(store: AppStore): MouseDispatcher {
   return useMemo(() => new MouseDispatcher({
-    layer: () => (store.lock ? LOCK_LAYER : store.overlays.length),
+    layer: () => (store.lock ? LOCK_LAYER : store.overlays.length || (store.loadingDisplay() === 'modal' ? LOADING_LAYER : 0)),
     enabled: () => store.settings.mouse,
     after: () => {
       store.lastInput = Date.now()

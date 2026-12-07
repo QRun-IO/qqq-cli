@@ -219,6 +219,12 @@ qqq ui --brand Makers4                                    # the name the UI show
   Servers dialog's profile form), else the name the binary was started as when it is not `qqq`. A copy or
   link of the binary named `makers4` opens the UI with no arguments, on the profile named `makers4` when
   there is one. CLI equivalents keep `qqq`.
+- **Loading progress**: a screen that loads many parts (a record: its definition, the record, each child
+  list and widget section, tags, collaboration) shows each part's progress and time. Settings (F9) >
+  Loading progress picks a dialog in the middle of the screen (default; Esc hides it and the status line
+  keeps the progress), a bar on the status line, or off; it shows only when the page is slow (default:
+  over 750 ms) or always. `:loading dialog|bar|off`, `:loading always`, `:loading slow 1.5s`; saved in the
+  config's `ui.loading`, and `QQQ_UI_LOADING` (e.g. `off` or `bar always`) overrides it for one run.
 
 - **Home** is the landing screen: greeting and connection, counts, recently viewed records, quick actions,
   application cards, your work (jobs, alerts) and the instance's home widgets. F10, Reset comes back here.

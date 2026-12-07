@@ -7,6 +7,8 @@ import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
 import { Component, useEffect, useReducer, type ReactNode } from 'react'
 import { FKeyZone, PaneZone, StatusZone, useMouseDispatcher } from './mouse/app-zones'
 import { MouseCapture, MouseLayer, MouseRoot } from './mouse/zone'
+import { LOADING_LAYER } from './mouse/registry'
+import { LoadingDialog, loadingStatusText } from './overlays/loading'
 import { presenceText, usePresence } from './presence'
 import { ShiftRow, barRows } from './keys/shift-row'
 import type { AppStore } from './store'
@@ -64,6 +66,9 @@ function StatusLine({ store, width }: { store: AppStore; width: number }) {
   if (store.flashText) {
     return <text flexShrink={0} wrapMode="none" fg={store.flashText.kind === 'error' ? t.err : t.acc2} bg={t.statusBg}>{pad(` ${store.flashText.text}`, width)}</text>
   }
+  // Settings > Loading progress: bar (or the dialog hidden with Esc) shows the screen's load here
+  const loading = store.loadingDisplay() === 'bar' ? store.screen?.loadProgress?.() : undefined
+  if (loading) return <text flexShrink={0} wrapMode="none" fg={t.acc} bg={t.statusBg}>{loadingStatusText(loading, width, Date.now())}</text>
   const ping = s.pingMs === null ? 'ping --' : `ping ${s.pingMs.toFixed(0)} ms`
   const streamColor = s.stream === 'connected' ? t.ok : s.stream === 'reconnecting' ? t.warn : t.statusFg
   // the connection segment: server · profile short name · sign-in (Ctrl+O switches)
@@ -144,6 +149,7 @@ export function App({ store }: { store: AppStore }) {
   const screen = store.screen
   const top = store.overlays[store.overlays.length - 1]
   const retry = store.errorRetry
+  const loadingModal = store.loadingDisplay() === 'modal' ? screen?.loadProgress?.() : undefined
   const overlays = store.overlays.map((o, i) => <MouseLayer key={o.id} layer={i + 1}><ErrorBoundary resetKey={`${o.id}:${retry}`} width={Math.min(60, w)} label="Dialog">{o.render(w, h)}</ErrorBoundary></MouseLayer>)
   if (screen?.kind === 'splash') {
     // the start-up splash has the whole terminal: no title bar, status line or key bar yet
@@ -175,6 +181,7 @@ export function App({ store }: { store: AppStore }) {
       <StatusLine store={store} width={w} />
       {rows === 1 && store.shiftRowShown() ? <ShiftRow store={store} width={w} slots={store.fkeys().length} /> : <FKeyBar store={store} width={w} />}
       {rows === 2 && <ShiftRow store={store} width={w} slots={store.fkeys().length} />}
+      {loadingModal && <MouseLayer layer={LOADING_LAYER}><ErrorBoundary resetKey={`loading:${retry}`} width={Math.min(60, w)} label="Loading">{<LoadingDialog progress={loadingModal} width={w} height={h} now={Date.now()} />}</ErrorBoundary></MouseLayer>}
       {overlays}
       {store.lock && <ErrorBoundary key="lock" resetKey="lock" width={w} label="Lock">{store.lock.render(w, h)}</ErrorBoundary>}
       <MouseCapture width={w} height={h} />
