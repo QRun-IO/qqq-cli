@@ -62,8 +62,11 @@ export function sidebarLabel(node: AppTreeNode, meta?: MetaDataDocument): string
 
 /** Resolve section role matching qqq-frontend-next and QAppSection.getEffectiveRole(). */
 export function sectionRole(section: AppSectionMetaData): AppSectionRole {
-  const raw = section.role?.toUpperCase() as AppSectionRole | undefined
-  if (raw && KNOWN_ROLES.includes(raw)) return raw
+  // an explicit role wins; one this client does not know (a newer server) is shown as PRIMARY, never inferred
+  if (section.role) {
+    const raw = String(section.role).toUpperCase() as AppSectionRole
+    return KNOWN_ROLES.includes(raw) ? raw : 'PRIMARY'
+  }
   if (section.name?.toLowerCase() === 'settings' || section.label?.toLowerCase() === 'settings') return 'SETTINGS'
   if (section.name?.toLowerCase() === 'history') return 'HISTORY'
   const hasLeafObjects = Boolean(section.tables?.length || section.processes?.length || section.reports?.length)
@@ -86,6 +89,8 @@ export function organizeAppChildren(appNode: AppTreeNode, meta?: MetaDataDocumen
   if (!sections.length) return visible
 
   const placed = new Set<string>()
+  // folder keys become tree paths (open state, React keys): keep them unique when sections share a name or have none
+  const usedKeys = new Set<string>()
   const buckets: Array<{ role: AppSectionRole; key: string; label: string; collapsedByDefault: boolean; items: AppTreeNode[] }> = []
 
   for (const section of sections) {
@@ -100,8 +105,11 @@ export function organizeAppChildren(appNode: AppTreeNode, meta?: MetaDataDocumen
     if (!items.length) continue
     const role = sectionRole(section)
     const collapsedByDefault = section.collapsedByDefault ?? (role === 'SETTINGS')
-    const key = section.name || role.toLowerCase()
-    const defaultLabel = role === 'SETTINGS' ? 'Settings' : role === 'HISTORY' ? 'History' : key
+    const base = section.name || role.toLowerCase()
+    let key = base
+    for (let n = 2; usedKeys.has(key); n++) key = `${base}~${n}`
+    usedKeys.add(key)
+    const defaultLabel = role === 'SETTINGS' ? 'Settings' : role === 'HISTORY' ? 'History' : base
     buckets.push({ role, key, label: section.label || defaultLabel, collapsedByDefault, items })
   }
 

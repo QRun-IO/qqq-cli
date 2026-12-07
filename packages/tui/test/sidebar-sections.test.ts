@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { MetaDataIndex, type MetaDataDocument } from '@qrun-io/qqq-core'
-import { flatten, organizeAppChildren, Sidebar, sidebarLabel } from '../src/screens/sidebar'
+import { flatten, organizeAppChildren, sectionRole, Sidebar, sidebarLabel } from '../src/screens/sidebar'
 import type { AppTreeNode } from '../src/client'
 import type { AppStore } from '../src/store'
 
@@ -163,6 +163,42 @@ describe('Sidebar collapsible sections & IA parity', () => {
     const omsApp = (meta.appTree as AppTreeNode[])[0]!
     expect(sidebarLabel(omsApp, meta)).toBe('OMS Orders')
     expect(sidebarLabel({ type: 'TABLE', name: 'oms_order', label: 'OMS Order' }, meta)).toBe('Orders')
+  })
+
+  test('an app without sections metadata flattens exactly as without metadata', () => {
+    const meta = sampleMeta()
+    const plain = (meta.appTree as AppTreeNode[]).map((n) => ({ ...n, name: `${n.name}Plain` }))
+    const expanded = new Set<string>(plain.map((n) => `/${n.name}`))
+    const shape = (fs: ReturnType<typeof flatten>) => fs.map((f) => `${f.depth}:${f.path}:${f.expanded}`)
+    // the plain copies have no meta.apps entry, so no sections: only the hidden table drops out
+    const withMeta = flatten(plain, expanded, 0, '', meta)
+    const without = flatten(plain, expanded).filter((f) => f.node.name !== 'oms_internal_tmp')
+    expect(shape(withMeta)).toEqual(shape(without))
+    expect(withMeta.some((f) => f.isSection)).toBe(false)
+  })
+
+  test('sectionRole: an unknown explicit role is PRIMARY, never inferred from the name', () => {
+    expect(sectionRole({ name: 'settings', role: 'SOMETHING_NEW' })).toBe('PRIMARY')
+    expect(sectionRole({ name: 'x', role: 'settings' })).toBe('SETTINGS')
+    expect(sectionRole({ name: 'settings' })).toBe('SETTINGS')
+    expect(sectionRole({ name: 'g', apps: ['a'] })).toBe('GROUP')
+  })
+
+  test('sections sharing a name (or with none) get distinct folder paths', () => {
+    const meta = sampleMeta()
+    ;(meta.apps as unknown as Record<string, { sections: unknown[] }>).platformOps!.sections = [
+      { role: 'GROUP', label: 'One', collapsedByDefault: true, apps: ['audits'] },
+      { role: 'GROUP', label: 'Two', collapsedByDefault: true, apps: ['jobs'] },
+    ]
+    const platform = (meta.appTree as AppTreeNode[])[1]!
+    const names = organizeAppChildren(platform, meta).filter((n) => n.type === 'SECTION').map((n) => n.name)
+    expect(names.length).toBe(2)
+    expect(new Set(names).size).toBe(2)
+    const expanded = new Set<string>(['/platformOps', `/platformOps/${names[1]}`])
+    const flat = flatten(meta.appTree as AppTreeNode[], expanded, 0, '', meta)
+    // opening the second folder does not open the first
+    expect(flat.map((f) => f.node.name)).toContain('jobs')
+    expect(flat.map((f) => f.node.name)).not.toContain('audits')
   })
 
   test('MetaDataIndex indexes keywords and navLabel for instant filter matching', () => {
