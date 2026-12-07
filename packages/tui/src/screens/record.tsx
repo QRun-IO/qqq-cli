@@ -46,6 +46,28 @@ interface ChildRecordListPayload {
   disableRowClick?: boolean
   omitFieldNames?: string[] | string | null
   onlyIncludeFieldNames?: string[] | string | null
+  /** The web's "view all" route; its `filter` parameter selects every child of this record. */
+  viewAllLink?: string | null
+  /** Values a new child of this record starts with (the link to the parent). */
+  defaultValuesForNewChildRecords?: Record<string, unknown> | null
+}
+
+type ChildFilter = { criteria: Array<{ fieldName: string; operator: string; values: unknown[] }>; booleanOperator: 'AND' | 'OR'; orderBys?: Array<{ fieldName: string; isAscending: boolean }>; subFilters?: unknown[] }
+
+/** The query filter in a childRecordList's `viewAllLink` (`.../table?filter={json}`), without its page limit; undefined when there is none. */
+export function viewAllFilter(link: string | null | undefined): ChildFilter | undefined {
+  if (!link) return undefined
+  const q = link.indexOf('?')
+  if (q < 0) return undefined
+  try {
+    const raw = new URLSearchParams(link.slice(q + 1)).get('filter')
+    if (!raw) return undefined
+    const f = JSON.parse(raw) as Partial<ChildFilter>
+    if (!Array.isArray(f.criteria)) return undefined
+    return { criteria: f.criteria, booleanOperator: f.booleanOperator === 'OR' ? 'OR' : 'AND', ...(Array.isArray(f.orderBys) && f.orderBys.length ? { orderBys: f.orderBys } : {}), ...(Array.isArray(f.subFilters) && f.subFilters.length ? { subFilters: f.subFilters } : {}) }
+  } catch {
+    return undefined
+  }
 }
 
 /** The record a field links to (LINK adornment, or a possible-value source that is a table), through the kernel. */
@@ -489,7 +511,7 @@ export class RecordScreen implements Screen {
     const w = this.widgets.get(wname)
     const keyPrefix = `wc:${wname}`
     const okey = `w:${wname}`
-    const onHeading = () => this.widgetViews.get(wname)?.actionsMenu()
+    const onHeading = () => this.viewAllWidgetChildren(wname)
     if (!w) {
       return childBox({ heading: s.label, inner, rows, offset: 0, columns: [], cells: [], unavailable: 'loading…', key: () => keyPrefix, onHeading, rule: g.rule, colors: { heading: t.acc, dim: t.dim } })
     }
@@ -569,7 +591,7 @@ export class RecordScreen implements Screen {
       cells: child ? records.map((r) => names.map((n) => fieldCell(r, child.fields[n]!))) : [],
       unavailable: group.unavailable ?? (child ? undefined : 'no metadata'),
       key: (index) => (index === undefined ? `c:${gi}` : `c:${gi}:${index}`),
-      onHeading: () => this.newChild(group),
+      onHeading: () => this.viewAllChildren(group),
       onOpen: (index) => this.openChild(group, index),
       rule: g.rule,
       colors: { heading: t.acc, dim: t.dim },
@@ -664,8 +686,11 @@ export class RecordScreen implements Screen {
     const pkField = child.primaryKeyField || 'id'
     const pk = rec?.values?.[pkField]
     if (pk === undefined || pk === null || pk === '') return this.store.flash('this row has no record key')
-    const cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.store.client!.fetch, table: child.name, filter: { criteria: [], booleanOperator: 'AND' }, pageSize: Math.max(50, records.length), primaryKeyField: pkField, index })
-    cursor.seed(0, records, records.length)
+    // with the list's filter the cursor steps through every child on the server, not only the rows the widget loaded
+    const filter = this.widgetChildFilter(wname)
+    const total = filter && typeof payload.totalRows === 'number' && payload.totalRows > records.length ? payload.totalRows : records.length
+    const cursor = new ResultCursor({ baseUrl: this.store.client!.server, fetch: this.store.client!.fetch, table: child.name, filter: (filter ?? { criteria: [], booleanOperator: 'AND' }) as never, pageSize: Math.max(50, records.length), primaryKeyField: pkField, index })
+    cursor.seed(0, records, total)
     this.openedChild = { keyPrefix: `wc:${wname}`, okey: `w:${wname}`, cursor }
     openRecord(this.store, child.name, String(pk), { cursor, label: rec.recordLabel })
   }
@@ -685,10 +710,55 @@ export class RecordScreen implements Screen {
     const refusal = this.newWidgetChildRefusal(wname)
     if (refusal) return this.store.flash(refusal, 'error')
     const data = this.childWidgetData(wname)!
+    // the server's values for a new child (the link to this record), else the one field that links back here
+    const defaults = data.payload.defaultValuesForNewChildRecords
     const parentVal = this.record?.values?.[this.meta?.primaryKeyField ?? 'id'] ?? this.primaryKey
     const links = this.parentLinkFields(data.child)
-    const initial = links.length === 1 && parentVal !== undefined ? { [links[0]!]: parentVal } : undefined
-    openForm(this.store, data.child.name, { mode: 'create', ...(initial ? { initial } : {}) })
+    const initial = defaults && Object.keys(defaults).length ? defaults : links.length === 1 && parentVal !== undefined ? { [links[0]!]: parentVal } : undefined
+    openForm(this.store, data.child.name, { mode: 'create', ...(initial ? { initial: initial as never } : {}) })
+  }
+
+  /** The filter selecting every child of this record in a childRecordList widget: the server's view-all filter, else its new-child values, else the one link field. */
+  widgetChildFilter(wname: string): ChildFilter | undefined {
+    const data = this.childWidgetData(wname)
+    if (!data) return undefined
+    const fromLink = viewAllFilter(data.payload.viewAllLink)
+    if (fromLink) return fromLink
+    const defaults = data.payload.defaultValuesForNewChildRecords
+    if (defaults && Object.keys(defaults).length) return { criteria: Object.entries(defaults).map(([fieldName, v]) => ({ fieldName, operator: 'EQUALS', values: [v] })), booleanOperator: 'AND' }
+    const links = this.parentLinkFields(data.child)
+    const parentVal = this.record?.values?.[this.meta?.primaryKeyField ?? 'id'] ?? this.primaryKey
+    if (links.length === 1 && parentVal !== undefined) return { criteria: [{ fieldName: links[0]!, operator: 'EQUALS', values: [parentVal] }], booleanOperator: 'AND' }
+    return undefined
+  }
+
+  /** All of this record's children of a childRecordList widget in a grid (paging, sort, F6 filter, export); `openFilter` opens the filter dialog too. */
+  viewAllWidgetChildren(wname: string, openFilter = false): void {
+    const data = this.childWidgetData(wname)
+    if (!data) return this.store.flash('the list is still loading')
+    const filter = this.widgetChildFilter(wname)
+    if (!filter) return this.store.flash(`the server does not say how ${data.label} link to this record`, 'error')
+    void import('../nav').then((n) => n.openTable(this.store, data.child.name, filter as never, { openFilter }))
+  }
+
+  /** All of this record's children of an association in a grid; `openFilter` opens the filter dialog too. */
+  viewAllChildren(group: AssociationGroup, openFilter = false): void {
+    void import('../nav').then((n) => n.openTable(this.store, group.table, this.childFilterOf(group), { openFilter }))
+  }
+
+  /** The child list under the cursor in a grid of all its records (Enter on its title; F6 with the filter dialog); false when the cursor is on no child list. */
+  viewAllFocused(openFilter: boolean): boolean {
+    const assoc = this.currentAssociation()
+    if (assoc) {
+      this.viewAllChildren(assoc, openFilter)
+      return true
+    }
+    const w = this.currentWidgetChild()
+    if (w) {
+      this.viewAllWidgetChildren(w, openFilter)
+      return true
+    }
+    return false
   }
 
   /**
@@ -897,7 +967,7 @@ export class RecordScreen implements Screen {
       : widgetChild
         ? (this.newWidgetChildRefusal(widgetChild) ? null : 'NewChild')
         : (!permits(this.meta as never, 'insert') ? null : 'New')
-    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: null, 7: f7, 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
+    return { 3: null, 4: !permits(this.meta as never, 'edit') ? null : 'Edit', 6: assoc || widgetChild ? 'Filter' : null, 7: f7, 8: !permits(this.meta as never, 'delete') ? null : 'Delete' }
   }
 
   onKey(key: Key): boolean {
@@ -923,6 +993,9 @@ export class RecordScreen implements Screen {
         else openForm(this.store, this.tableName, { mode: 'create' })
         return true
       }
+      case 'f6':
+        if (!this.viewAllFocused(true)) this.store.flash('F6 filters a child list: move the cursor onto one first')
+        return true
       case 'f8': this.deleteRecord(); return true
       default: break
     }
@@ -985,7 +1058,15 @@ export class RecordScreen implements Screen {
         }
       }
       out.push({ section: 'Context', label: `New ${group.label} for this record`, key: 'F7', disabled: this.newChildRefusal(group), run: () => this.newChild(group) })
-      out.push({ section: 'Context', label: `Query all ${group.label} of this record`, run: () => import('../nav').then((n) => n.openTable(this.store, group.table, this.childFilterOf(group))) })
+      out.push({ section: 'Context', label: `List all ${group.label} of this record`, detail: 'Enter on the title; F6 filters', run: () => this.viewAllChildren(group) })
+    }
+    // childRecordList widgets the table does not expose as associations
+    for (const s of this.meta?.sections ?? []) {
+      const w = s.widgetName
+      if (!w || !this.isChildListWidget(w) || !this.childWidgetData(w)) continue
+      out.push({ section: 'Context', label: `New ${s.label} for this record`, key: 'F7', disabled: this.newWidgetChildRefusal(w), run: () => this.newWidgetChild(w) })
+      out.push({ section: 'Context', label: `List all ${s.label} of this record`, detail: 'Enter on the title; F6 filters', run: () => this.viewAllWidgetChildren(w) })
+      out.push({ section: 'Context', label: `${s.label}: widget actions (reload, export)`, run: () => this.widgetViews.get(w)?.actionsMenu() })
     }
     const tableNames = Object.keys(this.store.meta?.tables ?? {})
     for (const f of Object.values(this.meta?.fields ?? {})) {

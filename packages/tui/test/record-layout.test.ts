@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { beforeAll, expect, test } from 'bun:test'
 import { ResultCursor, associationGroups, writeViewSettings } from '@qrun-io/qqq-core'
 import type { TableMetaData } from '../src/client'
-import { RecordScreen, orderedSections } from '../src/screens/record'
+import { RecordScreen, orderedSections, viewAllFilter } from '../src/screens/record'
 import { childBox, childBoxIndicator, planRecordLayout } from '../src/screens/record-layout'
 
 beforeAll(() => {
@@ -83,9 +83,9 @@ test('a child list box is the same height whatever its row count: short lists pa
   const box = (count: number, offset = 0) => childBox({ heading: 'Lines', inner: 100, rows: 5, offset, columns: [{ label: 'Id', width: 4 }, { label: 'SKU', width: 10 }], cells: Array.from({ length: count }, (_, i) => [String(i + 1), `sku ${i + 1}`]), key: (i) => (i === undefined ? 'c:0' : `c:0:${i}`), rule: '─', colors: { heading: 'h', dim: 'd' } })
   for (const n of [0, 1, 5, 12]) expect(box(n).length).toBe(5 + 4)
   expect(box(0)[3]!.text).toBe('')
-  expect(box(0).at(-1)!.text).toContain('(none) · Enter on the heading or F7 adds one')
+  expect(box(0).at(-1)!.text).toContain('(none) · F7 adds one')
   expect(box(2).filter((r) => r.key?.startsWith('c:0:')).length).toBe(2)
-  expect(box(2).at(-1)!.text.trim()).toBe('2 rows')
+  expect(box(2).at(-1)!.text.trim()).toStartWith('2 rows · Enter on the title lists them')
   const scrolled = box(12, 5)
   expect(scrolled.filter((r) => r.key?.startsWith('c:0:')).map((r) => r.key)).toEqual(['c:0:5', 'c:0:6', 'c:0:7', 'c:0:8', 'c:0:9'])
   expect(scrolled.at(-1)!.text).toContain('rows 6-10 of 12')
@@ -97,8 +97,8 @@ test('a child list box is the same height whatever its row count: short lists pa
 
 test('the count line: none, a count, or the rows shown of the total', () => {
   expect(childBoxIndicator(0, 0, 5)).toContain('(none)')
-  expect(childBoxIndicator(1, 0, 5)).toBe('1 row')
-  expect(childBoxIndicator(5, 0, 5)).toBe('5 rows')
+  expect(childBoxIndicator(1, 0, 5)).toStartWith('1 row · ')
+  expect(childBoxIndicator(5, 0, 5)).toStartWith('5 rows · ')
   expect(childBoxIndicator(12, 0, 5)).toStartWith('rows 1-5 of 12')
 })
 
@@ -268,4 +268,54 @@ test('an empty childRecordList widget says so and offers F7 only when the server
   expect(no.screen.list.rows.some((r) => /\(none\)\s*$/.test(r.text))).toBe(true)
   no.screen.list.cursor = no.screen.list.rows.findIndex((r) => r.key === 'wc:projectItems')
   expect(no.screen.fkeys()[7]).toBeNull()
+})
+
+const VIEW_ALL = '/makers4Hub/makers4Studio/project_item?filter=' + encodeURIComponent(JSON.stringify({ criteria: [{ fieldName: 'projectId', operator: 'EQUALS', values: [3] }], orderBys: [{ fieldName: 'id', isAscending: true }], booleanOperator: 'AND', limit: 25 }))
+
+test('the view-all filter comes from the widget\'s viewAllLink, without its page limit', () => {
+  expect(viewAllFilter(VIEW_ALL)).toEqual({ criteria: [{ fieldName: 'projectId', operator: 'EQUALS', values: [3] }], booleanOperator: 'AND', orderBys: [{ fieldName: 'id', isAscending: true }] })
+  expect(viewAllFilter('/app/table')).toBeUndefined()
+  expect(viewAllFilter('/app/table?filter=not-json')).toBeUndefined()
+  expect(viewAllFilter(undefined)).toBeUndefined()
+})
+
+test('a list of the first rows of thousands says so and points at the grid of all of them', () => {
+  expect(childBoxIndicator(25, 0, 5, { total: 10_000 })).toBe('rows 1-5 of the first 25 (10,000 in all) · PgDn/PgUp or j/k scroll · Enter on the title lists all 10,000, F6 filters')
+  expect(childBoxIndicator(3, 0, 5, { total: 40 })).toBe('the first 3 of 40 · Enter on the title lists all 40, F6 filters')
+})
+
+test('a child list\'s title (Enter) and F6 open the grid of all this record\'s children, F7 starts one with the server\'s values', async () => {
+  const { screen } = await widgetChildScreen(25, { totalRows: 10_000, viewAllLink: VIEW_ALL, defaultValuesForNewChildRecords: { projectId: 3 } })
+  expect(screen.list.rows.some((r) => r.text.startsWith('Project Items (10000) '))).toBe(true)
+  expect(screen.list.rows.some((r) => r.text.includes('of the first 25 (10,000 in all)'))).toBe(true)
+  const tables: Array<{ table: string; filter: unknown; openFilter: boolean }> = []
+  screen.viewAllWidgetChildren = (w, openFilter = false) => { tables.push({ table: (screen as unknown as { childWidgetData: (n: string) => { child: { name: string } } }).childWidgetData(w).child.name, filter: screen.widgetChildFilter(w), openFilter }) }
+  // Enter on the title
+  screen.list.cursor = screen.list.rows.findIndex((r) => r.key === 'wc:projectItems')
+  screen.onKey({ name: 'return', sequence: '\r' })
+  // F6 on a row
+  screen.list.cursor = screen.list.rows.findIndex((r) => r.key === 'wc:projectItems:2')
+  expect(screen.fkeys()[6]).toBe('Filter')
+  screen.onKey({ name: 'f6', sequence: '' })
+  const filter = { criteria: [{ fieldName: 'projectId', operator: 'EQUALS', values: [3] }], booleanOperator: 'AND', orderBys: [{ fieldName: 'id', isAscending: true }] }
+  expect(tables).toEqual([{ table: 'project_item', filter, openFilter: false }, { table: 'project_item', filter, openFilter: true }])
+  // F6 on a field row is not a child list
+  screen.list.cursor = screen.list.rows.findIndex((r) => r.key?.startsWith('f:'))
+  expect(screen.fkeys()[6]).toBeNull()
+})
+
+test('without a viewAllLink the children are found by the new-child values, else by the one field linking back', async () => {
+  const withDefaults = await widgetChildScreen(3, { defaultValuesForNewChildRecords: { projectId: 3 } })
+  expect(withDefaults.screen.widgetChildFilter('projectItems')).toEqual({ criteria: [{ fieldName: 'projectId', operator: 'EQUALS', values: [3] }], booleanOperator: 'AND' })
+  const bare = await widgetChildScreen(3)
+  expect(bare.screen.widgetChildFilter('projectItems')).toEqual({ criteria: [{ fieldName: 'projectId', operator: 'EQUALS', values: [3] }], booleanOperator: 'AND' })
+})
+
+test('a child opened from a capped widget list steps through every child on the server', async () => {
+  const { screen } = await widgetChildScreen(25, { totalRows: 10_000, viewAllLink: VIEW_ALL })
+  // the stub store takes the pushed record screen and drops it
+  ;(screen as unknown as { store: { push: (s: unknown) => void } }).store.push = () => undefined
+  screen.openWidgetChild('projectItems', 24)
+  expect(screen.openedChild?.cursor.total).toBe(10_000)
+  expect(screen.openedChild?.cursor.index).toBe(24)
 })

@@ -139,7 +139,7 @@ export class TableScreen implements Screen {
   private frozen?: { key: string; fromEmpty: boolean; cols: GridColumn[] }
   private gridMouse?: GridMouse
 
-  constructor(private store: AppStore, readonly tableName: string, filter?: QueryFilter, options: { index?: number } = {}) {
+  constructor(private store: AppStore, readonly tableName: string, filter?: QueryFilter, options: { index?: number; openFilter?: boolean } = {}) {
     this.id = `table:${tableName}:${Date.now()}`
     this.filter = { criteria: [], booleanOperator: 'AND', ...(filter ?? {}) }
     if (this.filter.orderBys?.[0]) this.sort = { field: this.filter.orderBys[0].fieldName, asc: this.filter.orderBys[0].isAscending }
@@ -159,6 +159,8 @@ export class TableScreen implements Screen {
       if (usesVariants(meta as never)) return this.chooseVariant(options.index ?? 0)
       this.newCursor(options.index ?? 0)
       this.store.remember({ kind: 'table', table: tableName, label: meta.label })
+      // F6 on a record's child list: the grid of all its children, the filter dialog open over it
+      if (options.openFilter) this.filterDialog()
     })
   }
 

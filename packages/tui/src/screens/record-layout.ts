@@ -105,11 +105,14 @@ export function clampOffset(offset: number, count: number, rows: number): number
 
 /** The count line under a child list: none, the count, or the rows shown when it scrolls. */
 export function childBoxIndicator(count: number, offset: number, rows: number, options?: { total?: number; emptyText?: string }): string {
-  if (!count) return options?.emptyText ?? '(none) · Enter on the heading or F7 adds one'
-  const more = options?.total !== undefined && options.total > count ? ` (${options.total} total)` : ''
-  if (count <= rows) return `${count} row${count === 1 ? '' : 's'}${more}`
+  if (!count) return options?.emptyText ?? '(none) · F7 adds one'
+  // the server has more than the list loaded (a widget's maxRows): the grid of all of them is one key away
+  const total = options?.total !== undefined && options.total > count ? options.total : undefined
+  const of = total !== undefined ? ` of the first ${count} (${total.toLocaleString('en-US')} in all)` : ` of ${count}`
+  const all = total !== undefined ? ` · Enter on the title lists all ${total.toLocaleString('en-US')}, F6 filters` : ' · Enter on the title lists them, F6 filters'
+  if (count <= rows) return `${total !== undefined ? `the first ${count} of ${total.toLocaleString('en-US')}` : `${count} row${count === 1 ? '' : 's'}`}${all}`
   const first = clampOffset(offset, count, rows)
-  return `rows ${first + 1}-${first + rows} of ${count}${more} · PgDn/PgUp or j/k scroll`
+  return `rows ${first + 1}-${first + rows}${of} · PgDn/PgUp or j/k scroll${all}`
 }
 
 /** Rows of a child list: blank, heading, column header, exactly `rows` data rows (blank-padded), count line. */
