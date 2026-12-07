@@ -161,6 +161,8 @@ export class AppStore {
   /** The last saved changes of this session (edit-guard.ts), oldest first; Ctrl+Z and :undo take the newest. */
   undoStack: UndoEntry[] = []
   lastMenuSection = 0
+  /** Last visited category in SettingsOverlay during this session (overlays/settings.tsx). */
+  lastSettingsCategory?: string
   lastInput = Date.now()
   sidebarFactory?: (store: AppStore) => SidebarLike
   /** The next connect fetches the metadata again instead of using the cache (a server switch). */
@@ -1068,6 +1070,8 @@ export interface CommandsLike {
   /** F2: the Search screen. */
   search(initial?: string): void
   menu(): void
+  /** The Settings dialog (`F9 › Settings`, `:settings [category]`). */
+  settings(category?: string): void
   /** The Servers dialog (Ctrl+O). */
   servers(): void
   /** Shift+Fn: the Shift bank's key n (keys/shift-bank.ts). */

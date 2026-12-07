@@ -5,6 +5,19 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-07
+
+Patch release replacing the flat F9 Settings list in `qqq ui` with a dedicated split-pane Settings dialog organized into five clear categories, inline toggles and cyclers, cross-category search, and a `:settings [category]` command. Packages: `@qrun-io/qqq-cli` 1.2.2 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **Dedicated split-pane Settings dialog (`qqq ui`):**
+  - **Wide terminals (`≥ 88` cols):** side-by-side layout with a left category rail (`1`–`5`, live counts, live-preview on `↑↓`) and a right settings list. **Narrow terminals (`< 88` cols, incl. `80×24`):** automatically switches to a compact top category tab bar so the settings list keeps full width.
+  - **5 self-contained categories:** `Appearance`, `Input & navigation`, `Notifications & live`, `Security & screen saver`, and `Startup, files & server`.
+  - **Inline toggles & cyclers:** `Space` / `Enter` toggles booleans (`[● on]` / `[○ off]`, ASCII `[* on]` / `[  off]`) and cycles 2–4 option enums (`‹ auto ›`, ASCII `< auto >`) directly in place; structured pickers (`Theme`, folders, PINs, custom numbers, server preferences) show `value ▸` and open their pickers/prompts.
+  - **Navigation, search, detail strip, & mouse:** `→`/`Enter`/`Tab` enters settings, `←`/`Shift+Tab` returns to categories, `1`–`5` jumps to any category, `/` filters across all categories with `[Category]` badges (`Esc` clears search first, then closes), a 2-line bottom detail strip shows full description + `:command` + persistence scope, and mouse supports clicking categories/rows, double-clicking to toggle/open, and wheel scrolling.
+  - **Entry points & session memory:** `F9 › Settings` opens the dialog directly (single `Esc` returns to your screen while F9 global search still finds every setting), plus `:settings [category]` (with tab completion), `Settings…` in the `Ctrl+K` palette, a bindable `settings` named action for `keys.json`, and last-category memory for the session.
+
 ## [1.2.1] - 2026-12-07
 
 Patch release adding update checking to `qqq` and `qqq ui`, plus a running release-notes viewer built right into `qqq ui` (and `qqq changelog`). Packages: `@qrun-io/qqq-cli` 1.2.1 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

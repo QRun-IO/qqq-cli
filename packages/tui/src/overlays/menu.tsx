@@ -69,7 +69,7 @@ export function areaRows(all: MenuEntry[], contextSummary?: string, connectionSu
     .map(({ area, count }) => ({ kind: 'area' as const, area, count, summary: (area === 'Context' ? contextSummary : area === 'Connection' ? connectionSummary : undefined) || SUMMARY[area], e: { id: `area:${area}`, section: area, label: area } }))
 }
 
-/** The rows of level 2: the area's ungrouped entries, then each group (the first 5 and "more…" when longer). */
+/** The rows of level 2: ungrouped entries, then each group (first 5 + "more…" when longer). */
 export function sectionRows(all: MenuEntry[], area: Area): MenuRow[] {
   const list = all.filter((e) => e.section === area)
   const rows: MenuRow[] = []
@@ -251,6 +251,12 @@ export class MenuOverlay implements Overlay {
     const row = selectable(this.rows())[this.index]!
     if (row.kind === 'area') {
       this.filter.set('')
+      // Settings opens its dedicated split-pane dialog directly (single Esc back to the screen)
+      if (row.area === 'Settings') {
+        this.store.lastMenuSection = AREAS.indexOf('Settings')
+        this.store.closeOverlay(this)
+        return this.store.commands().settings()
+      }
       return this.open(2, row.area)
     }
     if (row.kind === 'more') {
@@ -302,9 +308,10 @@ export class MenuOverlay implements Overlay {
     } else if (key.name === 'tab' && !this.searching) {
       if (this.level === 1) this.index = (this.index + (key.shift ? last : 1)) % Math.max(1, list.length)
       else {
-        const areas = areaRows(this.build('')).map((r) => (r as { area: Area }).area)
+        // Cycle inline level-2 areas (Settings has its own dedicated dialog)
+        const areas: Area[] = areaRows(this.build('')).map((r) => (r as { area: Area }).area).filter((a) => a !== 'Settings')
         const at = areas.indexOf(this.area)
-        const next = areas[(at + (key.shift ? areas.length - 1 : 1)) % areas.length]
+        const next = areas[(at + (key.shift ? areas.length - 1 : 1)) % Math.max(1, areas.length)]
         if (next) {
           this.back = [{ level: 1, area: next, id: `area:${next}` }]
           this.level = 2
@@ -395,32 +402,79 @@ export class MenuOverlay implements Overlay {
     return this.frame(sw, sh, width, height, inner, rows, sel, listRows, all, lines)
   }
 
-  /** One row of the list. */
+  /** One row of the list, with clear separation between label, current value, dimmed detail, and right-aligned shortcut. */
   private drawRow(r: MenuRow, i: number, selected: MenuRow | undefined, inner: number) {
     const t = theme()
     const g = glyphs()
-    {
-      const isSel = r === selected
-      const fg = isSel ? t.selFg : t.fg
-      const bg = isSel ? t.selBg : undefined
-      if (r.kind === 'head') return <Line key={i} text={` ${r.text}`} width={inner} fg={t.acc} />
-      if (r.kind === 'area') {
-        const head = ` ${isSel ? g.pointer : ' '} ${pad(r.area, 11)}${padLeft(String(r.count), 4)}  `
+    const isSel = r === selected
+    const fg = isSel ? t.selFg : t.fg
+    const bg = isSel ? t.selBg : undefined
+    const dim = isSel ? t.selFg : t.dim
+    if (r.kind === 'head') return <Line key={i} text={` ${r.text}`} width={inner} fg={t.acc} />
+    if (r.kind === 'area') {
+      const head = ` ${isSel ? g.pointer : ' '} ${pad(r.area, 11)}${padLeft(String(r.count), 4)}  `
+      const room = Math.max(0, inner - head.length)
+      return (
+        <text key={i} flexShrink={0} wrapMode="none">
+          <span fg={fg} bg={bg}>{head}</span>
+          <span fg={dim} bg={bg}>{pad(trunc(`${r.summary} ${g.closed}`, room), room)}</span>
+        </text>
+      )
+    }
+    const ptr = ` ${isSel ? g.pointer : ' '} `
+    if (r.kind === 'more') return <Line key={i} text={`${ptr}${r.e.label}  ${g.closed}`} width={inner} fg={isSel ? t.selFg : t.acc2} bg={bg} />
+    const e = r.e
+    const keyText = e.key ? ` ${e.key} ` : ''
+    const room = Math.max(1, inner - ptr.length - keyText.length)
+    const detail = e.disabled ? `  (${e.disabled})` : e.detail ? `  ·  ${e.detail}` : ''
+    const suffix = detail
+    const colon = !e.disabled && e.section === 'Settings' ? e.label.indexOf(': ') : -1
+    const baseFg = isSel ? t.selFg : e.disabled ? t.dim : t.fg
+
+    // Split `Setting: value` so the current value pops visually and never blurs into its description
+    if (colon > 0) {
+      const namePart = e.label.slice(0, colon)
+      const valPart = e.label.slice(colon + 2)
+      const fullLabel = `${namePart}: ${valPart}`
+      if (fullLabel.length >= room) {
+        const clipped = pad(trunc(fullLabel, room), room)
         return (
           <text key={i} flexShrink={0} wrapMode="none">
-            <span fg={fg} bg={bg}>{head}</span>
-            <span fg={isSel ? t.selFg : t.dim} bg={bg}>{pad(`${r.summary} ${g.closed}`, Math.max(0, inner - head.length))}</span>
+            <span fg={baseFg} bg={bg}>{ptr + clipped}</span>
+            {keyText ? <span fg={isSel ? t.selFg : t.acc} bg={bg}>{keyText}</span> : null}
           </text>
         )
       }
-      const ptr = ` ${isSel ? g.pointer : ' '} `
-      if (r.kind === 'more') return <Line key={i} text={`${ptr}${r.e.label}  ${g.closed}`} width={inner} fg={isSel ? t.selFg : t.acc2} bg={bg} />
-      const e = r.e
-      const keyText = e.key ? ` ${e.key} ` : ''
-      const detail = e.disabled ? ` (${e.disabled})` : e.detail ? ` ${e.detail}` : ''
-      const room = Math.max(1, inner - 3 - keyText.length)
-      return <Line key={i} text={pad(`${ptr}${trunc(e.label + detail, room)}`, inner - keyText.length) + keyText} width={inner} fg={isSel ? t.selFg : e.disabled ? t.dim : t.fg} bg={bg} />
+      const valFg = isSel
+        ? t.selFg
+        : valPart === 'on'
+          ? t.ok
+          : valPart === 'off'
+            ? t.dim
+            : t.acc2
+      const rem = room - fullLabel.length
+      const shownSuffix = pad(trunc(suffix, rem), rem)
+      return (
+        <text key={i} flexShrink={0} wrapMode="none">
+          <span fg={baseFg} bg={bg}>{ptr + namePart}</span>
+          <span fg={dim} bg={bg}>{': '}</span>
+          <span fg={valFg} bg={bg}><strong>{valPart}</strong></span>
+          <span fg={dim} bg={bg}>{shownSuffix}</span>
+          {keyText ? <span fg={isSel ? t.selFg : t.acc} bg={bg}>{keyText}</span> : null}
+        </text>
+      )
     }
+
+    const shownLabel = trunc(e.label, room)
+    const rem = Math.max(0, room - shownLabel.length)
+    const shownSuffix = pad(trunc(suffix, rem), rem)
+    return (
+      <text key={i} flexShrink={0} wrapMode="none">
+        <span fg={baseFg} bg={bg}>{ptr + shownLabel}</span>
+        <span fg={dim} bg={bg}>{shownSuffix}</span>
+        {keyText ? <span fg={isSel ? t.selFg : t.acc} bg={bg}>{keyText}</span> : null}
+      </text>
+    )
   }
 
   private frame(sw: number, sh: number, width: number, height: number, inner: number, rows: MenuRow[], sel: MenuRow[], listRows: number, all: MenuEntry[], lines: React.ReactNode[]) {
@@ -443,7 +497,7 @@ export class MenuOverlay implements Overlay {
       keys = [{ text: `${n} ${n === 1 ? 'entry' : 'entries'}` }, { text: '↑↓', drop: 2 }, { text: 'Enter runs' }, { text: '← or Esc back' }, { text: 'Tab next area', drop: 3 }, { text: 'type to search', drop: 4 }, { text: 'F9 closes', drop: 1 }]
     } else {
       crumb = ` Menu ${g.closed} ${this.area} ${g.closed} ${this.group}`
-      keys = [{ text: `${sel.length} entries` }, { text: '↑↓', drop: 2 }, { text: 'Enter runs' }, { text: '← or Esc back' }, { text: 'F9 closes', drop: 1 }]
+      keys = [{ text: `${sel.length} ${sel.length === 1 ? 'entry' : 'entries'}` }, { text: '↑↓', drop: 2 }, { text: 'Enter runs' }, { text: '← or Esc back' }, { text: 'F9 closes', drop: 1 }]
     }
     return (
       <Frame title="Menu  (F9)" width={width} height={height} screenWidth={sw} screenHeight={sh} top={1}>

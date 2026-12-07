@@ -148,24 +148,25 @@ test('Apps tree: a click on the glyph opens a node, a double-click on a table op
 test('F9 menu: a click selects, a double-click opens an area or runs an entry; the crumb goes back; a choice list picks on double-click', async () => {
   h = await startTui(120, 34)
   h.store.commands().menu()
-  let frame = await waitFor(h, (f) => f.includes('Settings'))
+  let frame = await waitFor(h, (f) => f.includes('Connection'))
   const menu = h.store.overlays[0] as unknown as { index: number; level: number; visible(): Array<{ label: string }> }
-  let at = find(frame, 'Settings')
+  let at = find(frame, 'Connection')
   await press(h, () => mouse().click(at.x, at.y))
-  expect(menu.visible()[menu.index]!.label).toBe('Settings')
+  expect(menu.visible()[menu.index]!.label).toBe('Connection')
   await press(h, () => mouse().doubleClick(at.x, at.y))
-  frame = await waitFor(h, (f) => f.includes('Theme:'))
+  frame = await waitFor(h, (f) => f.includes('Servers…'))
   expect(menu.level).toBe(2)
-  // the crumb line goes back a level, then forward again
+  // the crumb line goes back a level
   at = find(frame, 'Menu ')
-  const crumb = frame.split('\n').findIndex((l) => l.includes(`Menu ${'▸'}`) || l.includes('Menu > ') || /Menu .+Settings/.test(l))
+  const crumb = frame.split('\n').findIndex((l) => l.includes(`Menu ${'▸'}`) || l.includes('Menu > ') || /Menu .+Connection/.test(l))
   await press(h, () => mouse().click(at.x + 2, crumb))
   expect(menu.level).toBe(1)
   frame = await waitFor(h, (f) => f.includes('Settings'))
+  // double-clicking Settings opens SettingsOverlay directly, where double-clicking Theme opens the theme ChoiceOverlay
   at = find(frame, 'Settings')
   await press(h, () => mouse().doubleClick(at.x, at.y))
-  frame = await waitFor(h, (f) => f.includes('Theme:'))
-  const theme = find(frame, 'Theme:')
+  frame = await waitFor(h, (f) => f.includes('Appearance') && f.includes('Theme'))
+  const theme = find(frame, 'Theme')
   await press(h, () => mouse().doubleClick(theme.x, theme.y))
   frame = await waitFor(h, () => h!.store.overlays.length === 2)
   const choice = h.store.overlays[1] as unknown as { index: number; choices: Array<{ label: string; value: string }> }

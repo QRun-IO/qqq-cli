@@ -37,6 +37,7 @@ import { TableDeveloperScreen } from './screens/developer'
 import { actionsOverlay } from './overlays/actions'
 import { SignInScreen } from './screens/signin'
 import { ServersOverlay } from './overlays/servers'
+import { SETTINGS_CATEGORIES, SettingsOverlay, resolveSettingsCategory } from './overlays/settings'
 import { datesCommand } from './controls/date-settings'
 import type { AppStore, CommandsLike } from './store'
 import type { MenuEntry } from './types'
@@ -84,7 +85,7 @@ export const TUI_COMMAND_HELP: Record<string, string> = {
   tab: 'tabs: new, close, N, next, prev, list (Ctrl+T, Ctrl+W)', restore: 'reopen the last session on start: on or off',
 }
 
-TUI_COMMANDS.push('live', 'notify', 'notifications', 'whatsnew', 'changelog', 'releases', 'update', 'updates')
+TUI_COMMANDS.push('live', 'notify', 'notifications', 'whatsnew', 'changelog', 'releases', 'update', 'updates', 'settings')
 Object.assign(TUI_COMMAND_HELP, {
   live: 'live updates of open grids and records: on or off',
   notify: 'notifications in the terminal: desktop, bell or off',
@@ -94,6 +95,7 @@ Object.assign(TUI_COMMAND_HELP, {
   releases: 'running release notes for qqq',
   update: 'check whether a newer version of qqq is available',
   updates: 'check for updates, or turn automatic checks on or off (:updates check|on|off)',
+  settings: 'open the Settings dialog (optional category: appearance, input, live, saver, files)',
 })
 
 /** CLI commands the `:` line does not offer (they make no sense inside the TUI). */
@@ -233,7 +235,9 @@ export class Commands implements CommandsLike {
     } catch {
       // no recents
     }
-    const commands: PaletteItem[] = []
+    const commands: PaletteItem[] = [
+      { label: 'Settings…', kind: 'command', context: ':settings', run: () => this.settings() },
+    ]
     for (const e of this.entries('')) if (e.run && !e.disabled && e.section !== 'Context' && e.section !== 'Go to') commands.push({ label: e.label, kind: 'command', context: e.command ? `:${e.command}` : e.section, run: e.run })
     // search ignores case; text starting with = matches exact case
     const searchIndex = (text: string, limit: number) => {
@@ -276,6 +280,22 @@ export class Commands implements CommandsLike {
 
   menu(): void {
     this.store.open(new MenuOverlay(this.store, (text) => this.entries(text), this.store.index?.describe() ?? ''))
+  }
+
+  /** Opens the dedicated Settings dialog, optionally jumping straight to a category. */
+  settings(category?: string): void {
+    const s = this.store
+    const resolved = category ? resolveSettingsCategory(category) : undefined
+    if (category && !resolved) {
+      return s.flash(`unknown settings category "${category}" (${SETTINGS_CATEGORIES.map((c) => c.id).join(', ')})`, 'error')
+    }
+    const existing = s.overlays.find((o) => o instanceof SettingsOverlay) as SettingsOverlay | undefined
+    if (existing) {
+      if (resolved) existing.selectCategory(SETTINGS_CATEGORIES.findIndex((c) => c.id === resolved), true)
+      s.bump()
+      return
+    }
+    s.open(new SettingsOverlay(s, this, resolved))
   }
 
   commandLine(initial?: string): void {
@@ -338,6 +358,7 @@ export class Commands implements CommandsLike {
     if (noun === 'profile' && pos === 1) return pick(Object.entries(readConfig().profiles).map(([value, p]) => ({ value, detail: p.server })))
     if (noun === 'sql' && pos === 1) return pick([{ value: 'open', detail: 'open a notebook by id' }, { value: 'SELECT', detail: 'run a statement' }])
     if ((noun === 'update' || noun === 'updates') && pos === 1) return pick([{ value: 'check', detail: 'check for newer releases now' }, { value: 'on', detail: 'check automatically on start' }, { value: 'off', detail: 'disable automatic checks' }, { value: 'notes', detail: 'open release notes' }])
+    if (noun === 'settings' && pos === 1) return pick(SETTINGS_CATEGORIES.map((c) => ({ value: c.id, detail: c.label })))
     if (noun === 'table' && words[1] === 'query') return pick(['-w', '-g', '--or', '-o', '--limit', '--fields', '--print-filter', '--count'].map((value) => ({ value })))
     const sub = cli.find((c) => c.name === noun)
     if (pos === 1 && sub?.subs.length) return pick(sub.subs.map((x) => ({ value: x.name, detail: x.detail })))
@@ -363,6 +384,7 @@ export class Commands implements CommandsLike {
         case 'back': return s.back()
         case 'help': return this.help()
         case 'menu': return this.menu()
+        case 'settings': return this.settings(rest.join(' ') || undefined)
         case 'goto': case 'palette': return this.palette(rest.join(' ') || undefined)
         // :search <text> is the command-line form of the search (records through quick search, and everything else)
         // :search <text> is the command-line form of Search (F2: records through quick search); :find <text> the / search
@@ -893,46 +915,62 @@ export class Commands implements CommandsLike {
       },
     })
     out.push({ section: 'Connection', label: 'Sign out', command: 'signout', run: () => this.signOut() })
-    // Settings
+    // Settings (indexed for F9 global search, Ctrl+K palette, and direct entry; F9 › Settings opens SettingsOverlay)
     out.push({ id: 'settings:theme', section: 'Settings', label: `Theme: ${s.settings.theme}`, command: 'theme <name>', run: () => this.themePicker() })
     out.push({ section: 'Settings', label: 'View settings for this screen', key: 'v', command: 'view', run: () => this.viewSettings() })
-    out.push({ section: 'Settings', label: `Single-key shortcuts: ${s.settings.singleKeys ? 'on' : 'off'}`, command: `shortcuts ${s.settings.singleKeys ? 'off' : 'on'}`, run: () => this.setShortcuts(!s.settings.singleKeys) })
-    out.push({ section: 'Settings', label: `Linear layout: ${s.settings.linear ? 'on' : 'off'}`, command: `linear ${s.settings.linear ? 'off' : 'on'}`, run: () => { s.settings.linear = !s.settings.linear; s.bump() } })
-    out.push({ id: 'settings:mouse', section: 'Settings', label: `Mouse: ${s.settings.mouse ? 'on' : 'off'}`, command: `mouse ${s.settings.mouse ? 'off' : 'on'}`, detail: s.settings.mouse ? 'off restores plain terminal text selection' : undefined, run: () => setMouseSetting(s, !s.settings.mouse) })
+
+    // Appearance
+    const fkeyMode = s.settings.fkeyBar ?? 'auto'
+    out.push({ id: 'settings:fkeys', section: 'Settings', label: `F-key bar: ${fkeyMode}`, command: 'fkeys one|two|auto', detail: describeFKeyBar(fkeyMode).replace(new RegExp(`^${fkeyMode}\\s*`, 'i'), '').replace(/^\((.+)\)$/, '$1'), run: () => s.open(new ChoiceOverlay<FKeyBarMode>(s, 'F-key bar', FKEY_BAR_MODES.map((m) => ({ label: m, value: m, detail: describeFKeyBar(m) })), (m) => setFKeyBar(s, m), 'Enter chooses')) })
+    out.push({ section: 'Settings', label: `Linear layout: ${s.settings.linear ? 'on' : 'off'}`, command: `linear ${s.settings.linear ? 'off' : 'on'}`, detail: 'one region at a time, no sidebar', run: () => { s.settings.linear = !s.settings.linear; s.bump() } })
+    out.push({ section: 'Settings', label: `ASCII glyphs: ${s.settings.ascii ? 'on' : 'off'}`, command: `ascii ${s.settings.ascii ? 'off' : 'on'}`, detail: 'plain ASCII borders instead of box drawing', run: () => s.setAscii(!s.settings.ascii) })
     const images = readImageSetting()
-    out.push({ id: 'settings:images', section: 'Settings', label: `Image display: ${images}`, command: 'images auto|kitty|iterm|off', detail: describeImages(images), run: () => s.open(new ChoiceOverlay<ImageSetting>(s, 'Image display', IMAGE_SETTINGS.map((m) => ({ label: m, value: m, detail: describeImages(m) })), (m) => setImageSetting(s, m), 'Enter chooses')) })
-    out.push({ id: 'settings:reader', section: 'Settings', label: `Screen reader mode: ${readerMode() ? 'on' : 'off'}`, command: `reader ${readerMode() ? 'off' : 'on'}`, detail: 'linear layout, ASCII, no animation, the cursor on the focused row', run: () => this.setReader(!readerMode()) })
+    out.push({ id: 'settings:images', section: 'Settings', label: `Image display: ${images}`, command: 'images auto|kitty|iterm|off', detail: describeImages(images).replace(new RegExp(`^${images}:\\s*`, 'i'), ''), run: () => s.open(new ChoiceOverlay<ImageSetting>(s, 'Image display', IMAGE_SETTINGS.map((m) => ({ label: m, value: m, detail: describeImages(m) })), (m) => setImageSetting(s, m), 'Enter chooses')) })
+
+    // Input & navigation
+    out.push({ section: 'Settings', label: `Single-key shortcuts: ${s.settings.singleKeys ? 'on' : 'off'}`, command: `shortcuts ${s.settings.singleKeys ? 'off' : 'on'}`, detail: 'e, n, d, v, j/k without modifiers', run: () => this.setShortcuts(!s.settings.singleKeys) })
+    out.push({ id: 'settings:mouse', section: 'Settings', label: `Mouse: ${s.settings.mouse ? 'on' : 'off'}`, command: `mouse ${s.settings.mouse ? 'off' : 'on'}`, detail: s.settings.mouse ? 'turn off for plain terminal text selection' : 'turn on for clicks and scroll wheel', run: () => setMouseSetting(s, !s.settings.mouse) })
     out.push({ id: 'settings:keys', section: 'Settings', label: `Key bindings (keys.json): ${s.userKeys.bindings.length}`, command: 'keys', detail: ':keys reload · :keys edit', run: () => void this.run('keys') })
-    out.push({ id: 'settings:live', section: 'Settings', label: `Live updates: ${s.settings.liveUpdates ? 'on' : 'off'}`, command: `live ${s.settings.liveUpdates ? 'off' : 'on'}`, detail: 'open grids and records follow changes made elsewhere', run: () => setLiveSetting(s, !s.settings.liveUpdates) })
-    out.push({ id: 'settings:notify', section: 'Settings', label: `Notifications: ${s.settings.notifications}`, command: 'notify desktop|bell|off', detail: describeNotifyMode(s.settings.notifications ?? 'desktop'), run: () => s.open(new ChoiceOverlay<NotifyMode>(s, 'Notifications', NOTIFY_MODES.map((m) => ({ label: m, value: m, detail: describeNotifyMode(m) })), (m) => setNotifyMode(s, m), 'Enter chooses')) })
-    out.push({ id: 'settings:fkeys', section: 'Settings', label: `F-key bar: ${s.settings.fkeyBar ?? 'auto'}`, command: 'fkeys one|two|auto', detail: describeFKeyBar(s.settings.fkeyBar ?? 'auto'), run: () => s.open(new ChoiceOverlay<FKeyBarMode>(s, 'F-key bar', FKEY_BAR_MODES.map((m) => ({ label: m, value: m, detail: describeFKeyBar(m) })), (m) => setFKeyBar(s, m), 'Enter chooses')) })
+    out.push({ id: 'settings:reader', section: 'Settings', label: `Screen reader mode: ${readerMode() ? 'on' : 'off'}`, command: `reader ${readerMode() ? 'off' : 'on'}`, detail: 'linear layout, ASCII, cursor on focused row', run: () => this.setReader(!readerMode()) })
+
+    // Notifications & live
+    out.push({ id: 'settings:live', section: 'Settings', label: `Live updates: ${s.settings.liveUpdates ? 'on' : 'off'}`, command: `live ${s.settings.liveUpdates ? 'off' : 'on'}`, detail: 'open grids and records refresh on remote changes', run: () => setLiveSetting(s, !s.settings.liveUpdates) })
+    const notifyMode = s.settings.notifications ?? 'desktop'
+    out.push({ id: 'settings:notify', section: 'Settings', label: `Notifications: ${notifyMode}`, command: 'notify desktop|bell|off', detail: describeNotifyMode(notifyMode).replace(/^desktop notification\s*/i, ''), run: () => s.open(new ChoiceOverlay<NotifyMode>(s, 'Notifications', NOTIFY_MODES.map((m) => ({ label: m, value: m, detail: describeNotifyMode(m) })), (m) => setNotifyMode(s, m), 'Enter chooses')) })
+
+    // Loading progress
     const loading = s.settings.loading ?? DEFAULT_LOAD_SETTINGS
     out.push({ id: 'settings:loading', section: 'Settings', label: `Loading progress: ${loading.mode === 'modal' ? 'dialog' : loading.mode}`, command: 'loading dialog|bar|off', detail: describeLoadMode(loading.mode), run: () => s.open(new ChoiceOverlay<LoadMode>(s, 'Loading progress', LOAD_MODES.map((m) => ({ label: m === 'modal' ? 'dialog' : m, value: m, detail: describeLoadMode(m) })), (m) => this.setLoading({ ...loading, mode: m }), 'while a screen loads its parts (a record: its child lists, widgets…)', LOAD_MODES.indexOf(loading.mode))) })
-    out.push({ id: 'settings:loading-when', section: 'Settings', label: `Loading progress shows: ${loading.onlyWhenSlow ? 'only when slow' : 'always'}`, command: 'loading always|slow', disabled: loading.mode === 'off' ? 'loading progress is off' : undefined, run: () => s.open(new ChoiceOverlay<boolean>(s, 'Show loading progress', [{ label: 'only when a page is slow', value: true, detail: `after ${formatMs(loading.slowMs)}` }, { label: 'always', value: false, detail: 'from the first request' }], (slow) => this.setLoading({ ...loading, onlyWhenSlow: slow }), '', loading.onlyWhenSlow ? 0 : 1)) })
-    out.push({ id: 'settings:loading-slow', section: 'Settings', label: `Slow page means: over ${formatMs(loading.slowMs)}`, command: 'loading slow <ms>', disabled: loading.mode === 'off' ? 'loading progress is off' : !loading.onlyWhenSlow ? 'loading progress shows always' : undefined, run: () => s.open(new PromptOverlay(s, 'A page is slow after', 'milliseconds (750) or seconds (1.5s)', (v) => {
+    out.push({ id: 'settings:loading-when', section: 'Settings', label: `Show loading progress: ${loading.onlyWhenSlow ? 'only when slow' : 'always'}`, command: 'loading always|slow', disabled: loading.mode === 'off' ? 'loading progress is off' : undefined, run: () => s.open(new ChoiceOverlay<boolean>(s, 'Show loading progress', [{ label: 'only when a page is slow', value: true, detail: `after ${formatMs(loading.slowMs)}` }, { label: 'always', value: false, detail: 'from the first request' }], (slow) => this.setLoading({ ...loading, onlyWhenSlow: slow }), '', loading.onlyWhenSlow ? 0 : 1)) })
+    out.push({ id: 'settings:loading-slow', section: 'Settings', label: `Slow page threshold: over ${formatMs(loading.slowMs)}`, command: 'loading slow <ms>', disabled: loading.mode === 'off' ? 'loading progress is off' : !loading.onlyWhenSlow ? 'showing always' : undefined, run: () => s.open(new PromptOverlay(s, 'A page is slow after', 'milliseconds (750) or seconds (1.5s)', (v) => {
       const ms = parseSlowMs(v)
       if (ms === undefined) return s.flash('a number of milliseconds (750) or seconds (1.5s)', 'error')
       this.setLoading({ ...loading, onlyWhenSlow: true, slowMs: ms })
     }, String(loading.slowMs))) })
+
+    // Startup & updates
     const splash = readSplash()
-    out.push({ id: 'settings:splash', section: 'Settings', label: `Splash on start: ${splash ? 'on' : 'off'}`, command: `splash ${splash ? 'off' : 'on'}`, detail: 'Query and the boot steps while qqq ui starts', run: () => setSplashSetting(s, !splash) })
+    out.push({ id: 'settings:splash', section: 'Settings', label: `Splash on start: ${splash ? 'on' : 'off'}`, command: `splash ${splash ? 'off' : 'on'}`, detail: 'Query animation and boot steps', run: () => setSplashSetting(s, !splash) })
     const restore = readRestoreSetting()
-    out.push({ id: 'settings:restore', section: 'Settings', label: `Reopen last session on start: ${restore ? 'on' : 'off'}`, command: `restore ${restore ? 'off' : 'on'}`, detail: 'the tabs and screens of the last run (--fresh skips it once)', run: () => setRestoreSetting(s, !restore) })
+    out.push({ id: 'settings:restore', section: 'Settings', label: `Reopen last session on start: ${restore ? 'on' : 'off'}`, command: `restore ${restore ? 'off' : 'on'}`, detail: 'restore tabs and screens (--fresh skips once)', run: () => setRestoreSetting(s, !restore) })
     const updCheck = s.settings.updateCheck ?? updateCheckEnabled()
     out.push({ id: 'settings:updates', section: 'Settings', label: `Check for updates on start: ${updCheck ? 'on' : 'off'}`, command: `updates ${updCheck ? 'off' : 'on'}`, detail: 'checks whether a newer qqq release is available', run: () => setUpdateCheckSetting(s, !updCheck) })
-    out.push({ section: 'Settings', label: `ASCII glyphs: ${s.settings.ascii ? 'on' : 'off'}`, command: `ascii ${s.settings.ascii ? 'off' : 'on'}`, run: () => s.setAscii(!s.settings.ascii) })
-    out.push({ section: 'Settings', label: 'Screen saver / lock', command: 'lock', run: () => this.lock() })
+
+    // Security & screen saver
+    out.push({ section: 'Settings', label: 'Lock screen now', command: 'lock', run: () => this.lock() })
     let idle = 0
     try { idle = readIdleMinutes() } catch { idle = 0 }
     out.push({ section: 'Settings', label: `Idle timeout: ${idle ? `${idle} min` : 'off'}`, command: 'idle <minutes>', run: () => s.open(new PromptOverlay(s, 'Screen saver after idle minutes', '0 turns it off.', (v) => void this.run(`idle ${v}`), String(idle))) })
-    out.push({ section: 'Settings', label: hasPin() ? 'Change PIN' : 'Set PIN', command: 'pin', run: () => this.setPin() })
-    if (hasPin()) out.push({ section: 'Settings', label: 'Remove PIN', command: 'pin remove', run: () => this.removePin() })
-    out.push({ section: 'Settings', label: `Copy CLI commands to the clipboard automatically: ${s.settings.copyCli ? 'on' : 'off'}`, run: () => this.setCopyCli(!s.settings.copyCli) })
+    out.push({ section: 'Settings', label: hasPin() ? 'Change lock PIN' : 'Set lock PIN', command: 'pin', run: () => this.setPin() })
+    if (hasPin()) out.push({ section: 'Settings', label: 'Remove lock PIN', command: 'pin remove', run: () => this.removePin() })
     out.push(...saverMenuEntries(s))
+
+    // Files & server
     const fp = readFilePreferences()
-    out.push({ section: 'Settings', label: `Download folder: ${fp.downloadDir ?? '(last used, else ~/Downloads)'}`, run: () => chooseFolder(s, 'Default download folder', startDirForSave(fp), (dir) => { writeFilePreferences({ downloadDir: dir }); s.flash(`downloads go to ${dir}`) }) })
-    out.push({ section: 'Settings', label: `Downloads: ${fp.downloadMode === 'silent' ? 'save silently to the download folder' : 'ask every time'}`, run: () => { writeFilePreferences({ downloadMode: fp.downloadMode === 'silent' ? 'ask' : 'silent' }); s.flash('download mode changed') } })
-    out.push({ section: 'Settings', label: `Upload folder: ${fp.uploadDir ?? '(last used, else the current folder)'}`, run: () => chooseFolder(s, 'Default upload folder', startDirForUpload(fp), (dir) => { writeFilePreferences({ uploadDir: dir }); s.flash(`uploads start in ${dir}`) }) })
+    out.push({ section: 'Settings', label: `Download folder: ${fp.downloadDir ?? '~/Downloads'}`, detail: fp.downloadDir ? undefined : 'last used, else ~/Downloads', run: () => chooseFolder(s, 'Default download folder', startDirForSave(fp), (dir) => { writeFilePreferences({ downloadDir: dir }); s.flash(`downloads go to ${dir}`) }) })
+    out.push({ section: 'Settings', label: `Download mode: ${fp.downloadMode === 'silent' ? 'silent' : 'ask every time'}`, detail: fp.downloadMode === 'silent' ? 'saves straight to download folder' : 'prompts for path each time', run: () => { writeFilePreferences({ downloadMode: fp.downloadMode === 'silent' ? 'ask' : 'silent' }); s.flash('download mode changed') } })
+    out.push({ section: 'Settings', label: `Upload folder: ${fp.uploadDir ?? '(current)'}`, detail: fp.uploadDir ? undefined : 'last used, else working directory', run: () => chooseFolder(s, 'Default upload folder', startDirForUpload(fp), (dir) => { writeFilePreferences({ uploadDir: dir }); s.flash(`uploads start in ${dir}`) }) })
+    out.push({ section: 'Settings', label: `Auto-copy CLI commands: ${s.settings.copyCli ? 'on' : 'off'}`, detail: 'copy CLI equivalents to clipboard automatically', run: () => this.setCopyCli(!s.settings.copyCli) })
     out.push({ section: 'Settings', label: 'Server preferences…', disabled: (s.version?.features ?? []).includes('preferences') ? undefined : 'the server has no preferences', run: () => this.prefs() })
     // Help
     out.push({ section: 'Help', label: 'Keyboard reference', key: 'F1 ?', command: 'help', run: () => this.help() })

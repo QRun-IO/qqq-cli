@@ -73,6 +73,10 @@ export const ACTIONS = {
     unavailable: () => undefined,
     run: (s) => s.commands().servers(),
   },
+  settings: {
+    unavailable: () => undefined,
+    run: (s) => s.commands().settings(),
+  },
   'sql.open': {
     unavailable: (s) => sqlWorkbenchInstalled(s) ? undefined : 'needs the sql-workbench extension',
     run: (s) => openSqlRunner(s),
