@@ -41,10 +41,10 @@ export function permits(meta: { insertPermission?: boolean; editPermission?: boo
   return tablePermits(meta as Record<string, unknown> | undefined, op)
 }
 
-export function openTable(store: AppStore, table: string, filter?: QueryFilter): void {
+export function openTable(store: AppStore, table: string, filter?: QueryFilter, options: { openFilter?: boolean } = {}): void {
   if (!known(store, 'tables', table)) return
   history.record(store, tableEvent(store, table, filter))
-  store.push(new TableScreen(store, table, filter))
+  store.push(new TableScreen(store, table, filter, options))
 }
 
 export function openRecord(store: AppStore, table: string, primaryKey: string | undefined, options: { cursor?: ResultCursor; label?: string; tableVariant?: string } = {}): void {
