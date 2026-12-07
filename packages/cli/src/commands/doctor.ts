@@ -17,6 +17,7 @@ import { UI_API_VERSION, getAuthenticationMetaData } from '@qrun-io/qqq-ui-api-c
 import { appendTmuxConf, applyLiveFix, callOperation, checkEnvironment, formatReport, readCachedMetaData, type Finding, type Report, type ServerVersion } from '@qrun-io/qqq-core'
 import { EXIT, type Context } from '../context.js'
 import { CLI_VERSION, authenticatedFetch, currentToken, getLogin, secretStoreKind } from '../session.js'
+import { readCachedUpdate, statusFromCache, updateCheckEnabled } from '../updates.js'
 import type { Json } from './shared.js'
 import { UI_API_MIN_VERSION, UI_API_RANGE, buildDescription } from '../version.js'
 
@@ -91,6 +92,25 @@ export async function connectivityChecks(c: Context, options: { conformance?: bo
     add('extensions', 'warn', error instanceof Error ? error.message : String(error))
   }
   out.push({ area: 'local', check: 'keyring', status: 'ok', detail: secretStoreKind() })
+  const cachedUpdate = readCachedUpdate()
+  if (cachedUpdate) {
+    const st = statusFromCache(cachedUpdate, { current: CLI_VERSION }, true)
+    out.push({
+      area: 'local',
+      check: 'qqq update',
+      status: st.updateAvailable ? 'warn' : 'ok',
+      detail: st.updateAvailable
+        ? `${st.current} → ${st.latest} available (${st.upgradeCommand})`
+        : `${st.current} is up to date (checked ${cachedUpdate.checkedAt.slice(0, 10)})`,
+    })
+  } else {
+    out.push({
+      area: 'local',
+      check: 'qqq update',
+      status: 'ok',
+      detail: updateCheckEnabled() ? `${CLI_VERSION} (run qqq update to check for newer releases)` : `${CLI_VERSION} (automatic update checks off)`,
+    })
+  }
   const cached = readCachedMetaData(t.server)
   out.push({ area: 'local', check: 'metadata cache', status: 'ok', detail: cached ? `fetched ${Math.round((Date.now() - Date.parse(cached.fetchedAt)) / 1000)} s ago (qqq cache refresh rereads it)` : 'empty (filled by the next command)' })
   if (options.conformance) {

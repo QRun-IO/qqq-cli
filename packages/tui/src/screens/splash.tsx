@@ -65,6 +65,8 @@ export interface SplashLayoutInput {
   extra: SplashSeg[]
   /** The key hint line, or ''. */
   keys: string
+  /** Optional update notice shown under the version line when a newer qqq release is available. */
+  updateLine?: string
   /** `top`: the header only (the picker is drawn below it), from `headerTop`, keeping `reserve` rows under it. */
   anchor: 'center' | 'top'
   reserve?: number
@@ -106,6 +108,7 @@ export function splashLayout(width: number, height: number, input: SplashLayoutI
     lines.push([])
     lines.push([{ text: SPLASH_TAGLINE, tone: 'fg' }])
     lines.push([{ text: versionLine(), tone: 'dim' }])
+    if (input.updateLine) lines.push([{ text: input.updateLine, tone: 'mark' }])
   } else if (tier === 'compact') {
     // the small Query beside the wordmark, the tagline under the wordmark
     const art = queryFrame('small', input.pose, input.ascii)
@@ -119,11 +122,13 @@ export function splashLayout(width: number, height: number, input: SplashLayoutI
       lines.push([{ text: row, tone: 'art' }, { text: '   ', tone: 'fg' }, { text: text.padEnd(right), tone: inMark ? 'mark' : 'fg' }])
     })
     lines.push([{ text: versionLine(), tone: 'dim' }])
+    if (input.updateLine) lines.push([{ text: input.updateLine, tone: 'mark' }])
   } else {
     if (drawable && height >= 7 + rowsBelow) for (const row of mark) lines.push([{ text: row, tone: 'mark' }])
     else lines.push([{ text: name, tone: 'mark' }])
     lines.push([{ text: SPLASH_TAGLINE, tone: 'fg' }])
     lines.push([{ text: versionLine(), tone: 'dim' }])
+    if (input.updateLine) lines.push([{ text: input.updateLine, tone: 'mark' }])
   }
   if (!header) {
     lines.push([])
@@ -383,7 +388,9 @@ export class SplashScreen implements Screen {
 
   layoutInput(anchor: 'center' | 'top', now = Date.now()): SplashLayoutInput {
     const busy = this.phase === 'connecting' || this.phase === 'starting'
-    return { ascii: isAscii(), pose: this.animate ? splashPose(now, busy) : { blink: false, wag: false }, status: this.statusSeg(now), extra: this.extra(), keys: this.keys(), anchor }
+    const u = this.store.updateStatus
+    const updateLine = u?.updateAvailable ? `Update available: qqq ${u.latest} (${u.upgradeCommand})` : undefined
+    return { ascii: isAscii(), pose: this.animate ? splashPose(now, busy) : { blink: false, wag: false }, status: this.statusSeg(now), extra: this.extra(), keys: this.keys(), ...(updateLine ? { updateLine } : {}), anchor }
   }
 
   /** The text as drawn now (tests). */

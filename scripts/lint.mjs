@@ -15,6 +15,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { generateChangelog } from './gen-changelog.mjs'
 
 const HEADER = 'Copyright 2026 QRun.IO, Inc.'
 const roots = ['packages/ui-api-client/src', 'packages/core/src', 'packages/conformance/src', 'packages/cli/src', 'packages/tui/src', 'packages/tui/test', 'packages/tui/scripts', 'scripts']
@@ -58,6 +59,9 @@ function checkVersions() {
 
 for (const root of roots) walk(root)
 checkVersions()
+if (!generateChangelog({ check: true })) {
+  problems.push('packages/cli/src/changelog-data.ts: out of date with CHANGELOG.md (run node scripts/gen-changelog.mjs)')
+}
 if (problems.length) {
   console.error(problems.join('\n'))
   process.exit(1)

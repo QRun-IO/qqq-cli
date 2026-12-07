@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { createCliRenderer } from '@opentui/core'
 import { createRoot } from '@opentui/react'
 import { resolveWindowsPowerShell } from '@qrun-io/qqq-core'
+import { CLI_VERSION } from '@qrun-io/qqq-cli/program'
 import { App } from './app'
 import { setTitleSink } from './brand'
 import { boot, parseArgs } from './boot'
@@ -115,7 +116,7 @@ setTitleSink((title) => {
 })
 
 // QQQ_UI_NO_QUIT=1 (the soak test): quitting from a menu is ignored, so only a crash ends the program
-const store = boot({ args, quit: process.env.QQQ_UI_NO_QUIT === '1' ? () => store.flash('quit is off (QQQ_UI_NO_QUIT)') : restore, build: process.env.QQQ_UI_BUILD ?? 'dev', timers: true, hint: (text) => { exitHint = text } })
+const store = boot({ args, quit: process.env.QQQ_UI_NO_QUIT === '1' ? () => store.flash('quit is off (QQQ_UI_NO_QUIT)') : restore, build: process.env.QQQ_UI_BUILD ?? CLI_VERSION, timers: true, hint: (text) => { exitHint = text } })
 storeRef = store
 process.on('unhandledRejection', (reason) => {
   if (destroyed && isShutdownNoise([reason])) return

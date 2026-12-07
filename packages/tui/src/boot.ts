@@ -6,7 +6,9 @@
 /** Builds the store for a run: settings from options, config and environment; sign-in; the first route. */
 
 import { resolveBrand, setBrand } from './brand'
+import { updateCheckEnabled } from '@qrun-io/qqq-cli/program'
 import { probeServer, readConfig, readTheme, writeTheme, defaultSecretStore, type SecretStore } from '@qrun-io/qqq-core'
+import { runUpdateCheck } from './updates'
 import { PICK_HINT, SPLASH_MIN_MS, planBoot, splashEnabled, type BootPlan } from './boot-plan'
 import { installCommands } from './commands'
 import { installSession, restoreSession, skipRestoreOnce } from './session'
@@ -106,7 +108,8 @@ export function boot(options: BootOptions): AppStore {
   const theme = (args.theme && THEMES[args.theme] ? args.theme : undefined) ?? readTheme(target?.name) ?? DEFAULT_THEME
   // screen-reader mode takes linear and ASCII for the run (store.linear, theme) and the mouse off unless --mouse says otherwise
   const reader = args.screenReader ?? readScreenReader()
-  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, screenReader: reader, mouse: args.mouse ?? (reader ? false : readMouse()), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar(), loading: readLoadSettings() }, quit: options.quit, build: options.build, target, timers: options.timers })
+  const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, screenReader: reader, mouse: args.mouse ?? (reader ? false : readMouse()), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar(), loading: readLoadSettings(), updateCheck: updateCheckEnabled() }, quit: options.quit, build: options.build, target, timers: options.timers })
+  if (options.timers) void runUpdateCheck(store, { fetch: options.fetch })
   let secrets: SecretStore | undefined
   const secretsFn = options.secrets ?? (() => (secrets ??= defaultSecretStore()))
   setSecretStoreFactory(secretsFn)

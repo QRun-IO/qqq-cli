@@ -11,7 +11,7 @@
 
 import { brand, productName } from './brand'
 import { join } from 'node:path'
-import { createProgram, runCli } from '@qrun-io/qqq-cli/program'
+import { CLI_VERSION, createProgram, runCli, updateCheckEnabled } from '@qrun-io/qqq-cli/program'
 import { setMouseSetting } from './mouse/settings'
 import { IMAGE_SETTINGS, type ImageSetting } from './viewer/images'
 import { describeImages, readImageSetting, setImageSetting } from './viewer/settings'
@@ -30,6 +30,7 @@ import { recordItem, type PaletteItem, type SearchHit } from './palette'
 import { SAVER_WORDS, SaverOverlay, saverCommand, saverMenuEntries } from './overlays/saver'
 import { chooseFolder } from './overlays/files-helpers'
 import { OutputScreen } from './screens/output'
+import { ReleaseNotesScreen } from './screens/release-notes'
 import { SearchScreen } from './screens/search'
 import { openReport } from './screens/report'
 import { TableDeveloperScreen } from './screens/developer'
@@ -54,6 +55,7 @@ import { readerMode, writeScreenReader } from './reader'
 import { setLiveSetting } from './live'
 import { NOTIFY_MODES, describeNotifyMode, openNotifications, setNotifyMode, type NotifyMode } from './notify'
 import { FKEY_BAR_MODES, describeFKeyBar, runShiftKey, setFKeyBar, shiftBankHelp, type FKeyBarMode } from './keys/shift-bank'
+import { runUpdateCheck, setUpdateCheckSetting } from './updates'
 
 const NOUNS: Record<string, string[]> = {
   table: ['list', 'describe', 'query', 'count', 'get', 'create', 'update', 'delete', 'export'],
@@ -82,8 +84,17 @@ export const TUI_COMMAND_HELP: Record<string, string> = {
   tab: 'tabs: new, close, N, next, prev, list (Ctrl+T, Ctrl+W)', restore: 'reopen the last session on start: on or off',
 }
 
-TUI_COMMANDS.push('live', 'notify', 'notifications')
-Object.assign(TUI_COMMAND_HELP, { live: 'live updates of open grids and records: on or off', notify: 'notifications in the terminal: desktop, bell or off', notifications: 'the notification list' })
+TUI_COMMANDS.push('live', 'notify', 'notifications', 'whatsnew', 'changelog', 'releases', 'update', 'updates')
+Object.assign(TUI_COMMAND_HELP, {
+  live: 'live updates of open grids and records: on or off',
+  notify: 'notifications in the terminal: desktop, bell or off',
+  notifications: 'the notification list',
+  whatsnew: 'running release notes and what changed in each qqq version',
+  changelog: 'running release notes (optional version, e.g. :changelog 1.2.0)',
+  releases: 'running release notes for qqq',
+  update: 'check whether a newer version of qqq is available',
+  updates: 'check for updates, or turn automatic checks on or off (:updates check|on|off)',
+})
 
 /** CLI commands the `:` line does not offer (they make no sense inside the TUI). */
 const HIDDEN_CLI = new Set(['__complete', 'ui', 'login', 'logout', 'completion', 'help'])
@@ -326,6 +337,7 @@ export class Commands implements CommandsLike {
     if (noun === 'export' && pos === 1) return pick(['csv', 'tsv', 'xlsx', 'json'].map((value) => ({ value })))
     if (noun === 'profile' && pos === 1) return pick(Object.entries(readConfig().profiles).map(([value, p]) => ({ value, detail: p.server })))
     if (noun === 'sql' && pos === 1) return pick([{ value: 'open', detail: 'open a notebook by id' }, { value: 'SELECT', detail: 'run a statement' }])
+    if ((noun === 'update' || noun === 'updates') && pos === 1) return pick([{ value: 'check', detail: 'check for newer releases now' }, { value: 'on', detail: 'check automatically on start' }, { value: 'off', detail: 'disable automatic checks' }, { value: 'notes', detail: 'open release notes' }])
     if (noun === 'table' && words[1] === 'query') return pick(['-w', '-g', '--or', '-o', '--limit', '--fields', '--print-filter', '--count'].map((value) => ({ value })))
     const sub = cli.find((c) => c.name === noun)
     if (pos === 1 && sub?.subs.length) return pick(sub.subs.map((x) => ({ value: x.name, detail: x.detail })))
@@ -459,6 +471,21 @@ export class Commands implements CommandsLike {
         }
         case 'undo': return rest[0] === 'list' ? undoList(s) : rest.length ? fail('undo | undo list') : undoLast(s)
         case 'doctor': case 'check': return this.doctor()
+        case 'whatsnew': case 'changelog': case 'releases':
+          return this.releaseNotes(rest[0])
+        case 'update': case 'updates': {
+          const arg = rest[0]?.toLowerCase()
+          if (arg === 'on' || arg === 'off') return setUpdateCheckSetting(s, arg === 'on')
+          if (arg === 'notes' || arg === '--notes') {
+            this.releaseNotes()
+            void runUpdateCheck(s, { force: true, announce: true })
+            return
+          }
+          if (arg && arg !== 'check') return fail('updates [check|on|off|notes]')
+          s.flash('checking for updates…')
+          void runUpdateCheck(s, { force: true, announce: true })
+          return
+        }
         case 'profile': return rest[0] ? this.switchProfile(rest[0]) : this.chooseProfile()
         case 'servers': return this.servers()
         case 'keys': return keysCommand(s, rest, fail)
@@ -891,6 +918,8 @@ export class Commands implements CommandsLike {
     out.push({ id: 'settings:splash', section: 'Settings', label: `Splash on start: ${splash ? 'on' : 'off'}`, command: `splash ${splash ? 'off' : 'on'}`, detail: 'Query and the boot steps while qqq ui starts', run: () => setSplashSetting(s, !splash) })
     const restore = readRestoreSetting()
     out.push({ id: 'settings:restore', section: 'Settings', label: `Reopen last session on start: ${restore ? 'on' : 'off'}`, command: `restore ${restore ? 'off' : 'on'}`, detail: 'the tabs and screens of the last run (--fresh skips it once)', run: () => setRestoreSetting(s, !restore) })
+    const updCheck = s.settings.updateCheck ?? updateCheckEnabled()
+    out.push({ id: 'settings:updates', section: 'Settings', label: `Check for updates on start: ${updCheck ? 'on' : 'off'}`, command: `updates ${updCheck ? 'off' : 'on'}`, detail: 'checks whether a newer qqq release is available', run: () => setUpdateCheckSetting(s, !updCheck) })
     out.push({ section: 'Settings', label: `ASCII glyphs: ${s.settings.ascii ? 'on' : 'off'}`, command: `ascii ${s.settings.ascii ? 'off' : 'on'}`, run: () => s.setAscii(!s.settings.ascii) })
     out.push({ section: 'Settings', label: 'Screen saver / lock', command: 'lock', run: () => this.lock() })
     let idle = 0
@@ -907,11 +936,34 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Settings', label: 'Server preferences…', disabled: (s.version?.features ?? []).includes('preferences') ? undefined : 'the server has no preferences', run: () => this.prefs() })
     // Help
     out.push({ section: 'Help', label: 'Keyboard reference', key: 'F1 ?', command: 'help', run: () => this.help() })
+    const up = s.updateStatus
+    out.push({ id: 'help:whatsnew', section: 'Help', label: "Release notes (What's new)", command: 'whatsnew', detail: up?.updateAvailable ? `update ${up.latest} available!` : `qqq ${CLI_VERSION}`, run: () => this.releaseNotes() })
+    out.push({
+      id: 'help:update',
+      section: 'Help',
+      label: 'Check for updates',
+      command: 'update',
+      detail: s.updateChecking ? 'checking…' : up?.updateAvailable ? `${up.latest} available (${up.upgradeCommand})` : up && !up.error ? `up to date (${up.current})` : `installed ${CLI_VERSION}`,
+      run: () => { s.flash('checking for updates…'); void runUpdateCheck(s, { force: true, announce: true }) },
+    })
     out.push({ section: 'Help', label: 'Check my terminal', command: 'doctor', run: () => this.doctor() })
     out.push({ section: 'Help', label: `Help-authoring mode (show help slot keys)`, detail: this.store.helpKeys ? 'on' : 'off', command: 'helpkeys', run: () => { this.store.helpKeys = !this.store.helpKeys; this.store.flash(`help-authoring mode ${this.store.helpKeys ? 'on' : 'off'}`) } })
-    out.push({ section: 'Help', label: 'About', run: () => s.message(`${productName()} ${s.status.build}\nOpenTUI 0.8.1 (React) on Bun ${typeof Bun !== 'undefined' ? Bun.version : '?'}\nUI API ${s.status.apiVersion} at ${s.status.server}`, 'info', `About ${brand()}`) })
+    const updateSummary = up?.updateAvailable
+      ? `\nUpdate available: ${up.latest} (${up.upgradeCommand})`
+      : up && !up.error
+        ? `\nUp to date (latest ${up.latest})`
+        : ''
+    out.push({ section: 'Help', label: 'About', run: () => s.message(`${productName()} ${s.status.build}\nOpenTUI 0.8.1 (React) on Bun ${typeof Bun !== 'undefined' ? Bun.version : '?'}\nUI API ${s.status.apiVersion} at ${s.status.server}${updateSummary}`, 'info', `About ${brand()}`) })
     out.push({ section: 'Help', label: 'Quit', key: 'F10', command: 'quit', run: () => s.requestQuit() })
     return out
+  }
+
+  /** Opens the running release notes screen (optionally jumping to a specific version). */
+  releaseNotes(version?: string): void {
+    const s = this.store
+    const top = s.screen
+    if (top?.kind === 'release-notes' && !version) return
+    s.push(new ReleaseNotesScreen(s, { version }))
   }
 
   /** The terminal check in a dialog; live tmux fixes asked one by one. */

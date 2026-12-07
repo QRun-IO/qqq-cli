@@ -94,21 +94,38 @@ function StatusLine({ store, width }: { store: AppStore; width: number }) {
   const streamColor = s.stream === 'connected' ? t.ok : s.stream === 'reconnecting' ? t.warn : t.statusFg
   // the connection segment: server · profile short name · sign-in (Ctrl+O switches)
   const profile = s.short || s.profile
+  const ascii = glyphs().border !== undefined
+  const updateBadge = store.updateStatus?.updateAvailable ? ` · ${ascii ? '^' : '↑'} ${store.updateStatus.latest}` : ''
   const left = ` ${s.server.replace(/^https?:\/\//, '')} · ${profile}${s.auth ? ` · ${s.auth}` : ''} · UI API ${s.apiVersion} · ${ping} · `
   const stream = `stream ${s.stream}`
-  const right = ` · jobs ${s.jobs}${s.print ? ` · ${s.print}` : ''}${presence.count ? ` · ${presence.count} viewing` : ''} · ${s.lastEvent} · ${s.build} · ${s.clock} `
+  const mid = ` · jobs ${s.jobs}${s.print ? ` · ${s.print}` : ''}${presence.count ? ` · ${presence.count} viewing` : ''} · ${s.lastEvent} · ${s.build}`
+  const tail = ` · ${s.clock} `
   // the connection segment (server, profile, sign-in): a click opens the connection entries
   const connection = ` ${s.server.replace(/^https?:\/\//, '')} · ${profile}${s.auth ? ` · ${s.auth}` : ''}`.length
-  if (left.length + stream.length + right.length > width) {
-    const short = ` ${profile} · ${ping} · ${stream} · jobs ${s.jobs}${s.print ? ` · ${s.print}` : ''} · ${s.clock} `
-    return <StatusZone store={store} segment={profile.length + 1}><text flexShrink={0} wrapMode="none" fg={t.statusFg} bg={t.statusBg}>{pad(short, width)}</text></StatusZone>
+  if (left.length + stream.length + mid.length + updateBadge.length + tail.length > width) {
+    const shortBefore = ` ${profile} · ${ping} · ${stream} · jobs ${s.jobs}${s.print ? ` · ${s.print}` : ''}`
+    const shortAfter = ` · ${s.clock} `
+    if (updateBadge) {
+      return (
+        <StatusZone store={store} segment={profile.length + 1}>
+          <text flexShrink={0} wrapMode="none" bg={t.statusBg}>
+            <span fg={t.statusFg} bg={t.statusBg}>{shortBefore}</span>
+            <span fg={t.warn} bg={t.statusBg}><strong>{updateBadge}</strong></span>
+            <span fg={t.statusFg} bg={t.statusBg}>{pad(shortAfter, Math.max(0, width - shortBefore.length - updateBadge.length))}</span>
+          </text>
+        </StatusZone>
+      )
+    }
+    return <StatusZone store={store} segment={profile.length + 1}><text flexShrink={0} wrapMode="none" fg={t.statusFg} bg={t.statusBg}>{pad(shortBefore + shortAfter, width)}</text></StatusZone>
   }
   return (
     <StatusZone store={store} segment={connection}>
       <text flexShrink={0} wrapMode="none" bg={t.statusBg}>
         <span fg={t.statusFg} bg={t.statusBg}>{left}</span>
         <span fg={streamColor} bg={t.statusBg}>{stream}</span>
-        <span fg={t.statusFg} bg={t.statusBg}>{pad(right, width - left.length - stream.length)}</span>
+        <span fg={t.statusFg} bg={t.statusBg}>{mid}</span>
+        {updateBadge ? <span fg={t.warn} bg={t.statusBg}><strong>{updateBadge}</strong></span> : null}
+        <span fg={t.statusFg} bg={t.statusBg}>{pad(tail, Math.max(0, width - left.length - stream.length - mid.length - updateBadge.length))}</span>
       </text>
     </StatusZone>
   )

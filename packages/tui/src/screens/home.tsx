@@ -213,6 +213,9 @@ export class HomeScreen implements Screen {
       } else if (id === 'work') {
         const items: Item[] = []
         const features = s.version?.features ?? []
+        if (s.updateStatus?.updateAvailable) {
+          items.push({ label: `Update available: qqq ${s.updateStatus.latest}`, detail: `${s.updateStatus.upgradeCommand} · Enter for release notes`, run: () => void s.commands().run('whatsnew') })
+        }
         if (features.includes('durableJobs')) items.push({ label: 'Jobs', detail: this.work.get('jobs') ?? '…', run: () => void s.commands().run('jobs') })
         if (s.extensions.has('alerts')) items.push({ label: 'Notifications', detail: s.status.alerts !== undefined ? `${s.status.alerts} unread` : 'alerts extension', run: () => void s.commands().run('api --list') })
         if (s.extensions.has('collaboration')) items.push({ label: 'My work', detail: this.work.get('mywork') ?? '…' })
