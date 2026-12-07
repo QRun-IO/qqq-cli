@@ -16,6 +16,7 @@
  * Without the extension the actions are not offered; a typed command says it needs it.
  */
 
+import { productName } from './brand'
 import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { canSaveAsPdf, downloadProcessFile, formatDateValue, profileNameForServer, readConfig, saveDownload, type ContentSection, type PrintChrome, type RenderRequest, exportFileName, FAILED_JOB_STATES, MAX_LIST_ROWS, Printing, canPrintLists, isFinalJobState, listScopeChoices, readRememberedPrinter, resolvePrinter, runProcess, tableHasPrint, whyNotPrintable, writeRememberedPrinter, type ListScope, type Printer, type PrintJob, type PrintOutcome, type ProcessMeta } from '@qrun-io/qqq-core'
@@ -291,7 +292,7 @@ export function chromeOf(store: AppStore, footerNote?: string, now: Date = new D
     server,
     user: store.status.user,
     printedAt,
-    footerLeft: `qqq ui ${CLI_VERSION} · ${server}`,
+    footerLeft: `${productName()} ${CLI_VERSION} · ${server}`,
     footerNote,
   }
 }

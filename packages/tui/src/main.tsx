@@ -17,11 +17,13 @@ import { createCliRenderer } from '@opentui/core'
 import { createRoot } from '@opentui/react'
 import { resolveWindowsPowerShell } from '@qrun-io/qqq-core'
 import { App } from './app'
+import { setTitleSink } from './brand'
 import { boot, parseArgs } from './boot'
 import { runDoctor } from './doctor'
 import { isShutdownNoise, quietShutdownNoise } from './exit'
 import { legacyProfile } from './keys/fkeys'
 import { installFKeyRewrite } from './keys/stdin-rewrite'
+import { theme } from './theme'
 
 const args = parseArgs(process.argv.slice(2))
 if (args.check === 'full') {
@@ -94,7 +96,21 @@ renderer.on('destroy', () => {
 // a line for the normal screen once the alternate screen is gone (the picker closed without a choice)
 let exitHint: string | undefined
 process.on('exit', () => {
+  // a branded run (brand.ts) named the window: give the title back to the shell
+  if (titled && process.stdout.isTTY) process.stdout.write('\x1b]0;\x07')
   if (exitHint) process.stderr.write(`${exitHint}\n`)
+})
+
+// a branded TUI (Makers4) names the terminal window after itself
+let titled = false
+setTitleSink((title) => {
+  if (destroyed) return
+  titled = titled || Boolean(title)
+  try {
+    renderer.setTerminalTitle(title)
+  } catch {
+    // a terminal without titles
+  }
 })
 
 // QQQ_UI_NO_QUIT=1 (the soak test): quitting from a menu is ignored, so only a crash ends the program
@@ -104,6 +120,16 @@ process.on('unhandledRejection', (reason) => {
   if (destroyed && isShutdownNoise([reason])) return
   store.error(reason)
 })
+
+// themes with their own background (black, paper, vt-green…) paint the whole screen
+store.applyBackground = (color) => {
+  try {
+    renderer.setBackgroundColor(color ?? 'transparent')
+  } catch {
+    // keep the terminal's
+  }
+}
+store.applyBackground(theme().bg)
 
 store.applyMouse = (on) => {
   renderer.useMouse = on

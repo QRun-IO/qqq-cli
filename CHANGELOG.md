@@ -5,6 +5,16 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-06
+
+Patch release adding branding and painted-background themes to `qqq ui`, and collapsible app sections in the sidebar. Packages: `@qrun-io/qqq-cli` 1.1.3 and `@qrun-io/qqq-core` 1.1.3 (with unchanged `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **Branding (`qqq ui`):** the name the terminal UI shows for itself (the splash wordmark, the terminal window title, About and print footers) is `qqq` unless branded: `qqq ui --brand <name>` or `QQQ_BRAND`, else the server profile's brand (`qqq profile add|edit --brand <name>`, or App name in the Servers dialog's profile form), else the name the binary was started as when it is not `qqq`. A copy or link of the binary named, for example, `makers4` opens the UI when run with no arguments, on the profile of the same name when there is one. CLI equivalents the UI shows or copies keep `qqq`.
+- **Themes with their own background:** `black`, `paper`, `vt-green`, `vt-amber`, `vt-white`, `retro-blue`, `solarized-dark` and `solarized-light` paint the whole screen whatever the terminal's colours are (`--theme`, `:theme`, or the Theme menu); every text colour is checked against WCAG contrast. `high-contrast`, `classic` and `light` keep the terminal's background as before.
+- **Sidebar app sections:** apps with `QAppSection` metadata show PRIMARY items inline and HISTORY, SETTINGS and GROUP sections as collapsible folders with item counts (honouring `collapsedByDefault`; SETTINGS starts closed), toggled with Enter, Space, Left/Right or a click without navigating. Hidden entries are left out, `navLabel` is shown where set (also in filter results), and filter-as-you-type matches `keywords` and `navLabel` (`@qrun-io/qqq-core`). An unknown section role from a newer server is shown as PRIMARY, as in the web frontend.
+
 ## [1.1.2] - 2026-12-06
 
 Patch release making server-side child record lists navigable in the `qqq ui` record view and making the numeric keypad Enter key work on Windows. Packages: `@qrun-io/qqq-cli` 1.1.2 and `@qrun-io/qqq-core` 1.1.2 (with unchanged `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

@@ -656,9 +656,14 @@ export class AppStore {
   }
 
   setTheme(name: string): void {
-    this.settings.theme = setTheme(name).name
+    const t = setTheme(name)
+    this.settings.theme = t.name
+    this.applyBackground(t.bg)
     this.bump()
   }
+
+  /** Paints the screen's background (set by main: the renderer's background); undefined: the terminal's own. */
+  applyBackground: (color: string | undefined) => void = () => undefined
 
   /** Presses a key as if typed (the mouse layer: a click does what its key does). */
   readonly pressKey = (key: Key): void => this.handleKey(key)

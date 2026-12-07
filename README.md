@@ -210,7 +210,15 @@ qqq ui                                                    # the default profile;
 qqq ui table query person -w "lastName STARTS_WITH S"     # open a screen directly, in the CLI grammar
 qqq ui --check                                            # check the terminal and tmux setup, offer fixes
 qqq ui --theme light                                      # high-contrast (default), classic or light
+qqq ui --theme vt-green                                   # own background: black, paper, vt-green, vt-amber, vt-white, retro-blue, solarized-dark, solarized-light
+qqq ui --brand Makers4                                    # the name the UI shows for itself (also QQQ_BRAND)
 ```
+
+- **Branding**: the splash wordmark, the window title and About show `qqq` unless branded: `--brand`
+  (or `QQQ_BRAND`), else the profile's brand (`qqq profile edit makers4 --brand Makers4`, or App name in the
+  Servers dialog's profile form), else the name the binary was started as when it is not `qqq`. A copy or
+  link of the binary named `makers4` opens the UI with no arguments, on the profile named `makers4` when
+  there is one. CLI equivalents keep `qqq`.
 
 - **Home** is the landing screen: greeting and connection, counts, recently viewed records, quick actions,
   application cards, your work (jobs, alerts) and the instance's home widgets. F10, Reset comes back here.

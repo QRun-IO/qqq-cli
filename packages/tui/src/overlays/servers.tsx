@@ -400,9 +400,9 @@ export class ServersOverlay implements Overlay {
   }
 }
 
-type FieldName = 'name' | 'short' | 'description' | 'server' | 'authMode'
+type FieldName = 'name' | 'short' | 'description' | 'brand' | 'server' | 'authMode'
 const FIELDS: Array<{ name: FieldName; label: string }> = [
-  { name: 'name', label: 'Name' }, { name: 'short', label: 'Short name' }, { name: 'description', label: 'Description' }, { name: 'server', label: 'Server' }, { name: 'authMode', label: 'Sign-in' },
+  { name: 'name', label: 'Name' }, { name: 'short', label: 'Short name' }, { name: 'description', label: 'Description' }, { name: 'brand', label: 'App name' }, { name: 'server', label: 'Server' }, { name: 'authMode', label: 'Sign-in' },
 ]
 const AUTH_HELP: Record<AuthMode, string> = { auto: 'the server decides; an OAuth2 server asks browser or device', browser: 'OAuth2: in the browser (PKCE)', device: 'OAuth2: a code on another device' }
 
@@ -421,12 +421,12 @@ export class ProfileFormOverlay implements Overlay {
 
   constructor(private store: AppStore, private model: ServersModel, readonly editing: string | undefined, private onSaved: (name: string, message: string) => void) {
     const input = model.inputOf(editing)
-    this.editors = { name: new LineEditor(input.name), short: new LineEditor(input.short), description: new LineEditor(input.description), server: new LineEditor(input.server || (editing ? '' : 'http://')) }
+    this.editors = { name: new LineEditor(input.name), short: new LineEditor(input.short), description: new LineEditor(input.description), brand: new LineEditor(input.brand ?? ''), server: new LineEditor(input.server || (editing ? '' : 'http://')) }
     this.authMode = input.authMode
   }
 
   input(): ProfileInput {
-    return { name: this.editors.name.value, short: this.editors.short.value, description: this.editors.description.value, server: this.editors.server.value, authMode: this.authMode }
+    return { name: this.editors.name.value, short: this.editors.short.value, description: this.editors.description.value, brand: this.editors.brand.value, server: this.editors.server.value, authMode: this.authMode }
   }
 
   paste(text: string): void {
@@ -505,10 +505,10 @@ export class ProfileFormOverlay implements Overlay {
         // a click on a mode chooses it
         return <Zone key={f.name} onClick={(e) => { this.field = i; const m = tokenAt(text, e.x - labelW - 1, AUTH_MODES.map((x) => (x === this.authMode ? `[${x}]` : ` ${x} `))); if (m) this.authMode = AUTH_MODES.find((x) => m.includes(x))! }}><text flexShrink={0} wrapMode="none">{label}<span fg={focused ? t.inputFg : t.fg} bg={focused ? t.inputBg : undefined}>{pad(text, fieldW)}</span></text></Zone>
       }
-      const placeholder = f.name === 'short' ? `2 to 6 characters; empty: ${this.editors.name.value ? defaultShortName(this.editors.name.value) : 'from the name'}` : f.name === 'description' ? 'what the server is (optional)' : f.name === 'server' ? 'http://localhost:8077' : 'letters, digits, . - _'
+      const placeholder = f.name === 'short' ? `2 to 6 characters; empty: ${this.editors.name.value ? defaultShortName(this.editors.name.value) : 'from the name'}` : f.name === 'description' ? 'what the server is (optional)' : f.name === 'brand' ? 'optional, e.g. Makers4; empty: qqq' : f.name === 'server' ? 'http://localhost:8077' : 'letters, digits, . - _'
       return <Zone key={f.name} onClick={() => { this.field = i }}><box flexDirection="row">{<text flexShrink={0} wrapMode="none">{label}</text>}<EditorLine editor={this.editors[f.name]} width={fieldW} focused={focused} placeholder={placeholder} /></box></Zone>
     })
-    const help = FIELDS[this.field]!.name === 'authMode' ? `← → or Space: ${AUTH_HELP[this.authMode]}` : FIELDS[this.field]!.name === 'short' ? 'shown in the footer, the Home header and the F9 Connection line' : FIELDS[this.field]!.name === 'server' ? 'the server is checked (GET /qqq/v1/version) when you save' : ''
+    const help = FIELDS[this.field]!.name === 'authMode' ? `← → or Space: ${AUTH_HELP[this.authMode]}` : FIELDS[this.field]!.name === 'short' ? 'shown in the footer, the Home header and the F9 Connection line' : FIELDS[this.field]!.name === 'brand' ? 'the name the app shows for itself with this server: splash, window title, About' : FIELDS[this.field]!.name === 'server' ? 'the server is checked (GET /qqq/v1/version) when you save' : ''
     return (
       <Frame title={this.editing ? `Edit server profile ${this.editing}` : 'Add a server profile'} width={width} height={FIELDS.length + 6} screenWidth={sw} screenHeight={sh}>
         <Line text="" width={inner} />
