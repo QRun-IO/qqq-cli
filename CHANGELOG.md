@@ -5,6 +5,22 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-06
+
+Patch release making a record's child lists in `qqq ui` lead to all of their records. Packages: `@qrun-io/qqq-cli` 1.1.4 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **All of a record's children, at any size:** Enter on a child list's title (an association or a `childRecordList` widget) opens the grid of all of this record's children, with paging, sort, F6 filter and export; F6 on a child list opens that grid with the filter dialog. A widget list's grid uses the server's `viewAllLink` filter.
+- **The count line says when there is more:** a widget list that loaded the first rows of a larger set reads `rows 1-5 of the first 25 (10,000 in all) · … · Enter on the title lists all 10,000, F6 filters`.
+- **F9** lists New, List all and the widget's own actions (reload, export) for each widget child list.
+
+### Changed
+
+- A child opened from a widget list steps (`[` `]`) through every child on the server, not only the rows the widget loaded.
+- F7 on a widget child list starts the new record with the server's `defaultValuesForNewChildRecords` (the link to this record).
+- Enter on an association list's title lists its records (it added one before; F7 still adds).
+
 ## [1.1.3] - 2026-12-06
 
 Patch release adding branding and painted-background themes to `qqq ui`, and collapsible app sections in the sidebar. Packages: `@qrun-io/qqq-cli` 1.1.3 and `@qrun-io/qqq-core` 1.1.3 (with unchanged `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
