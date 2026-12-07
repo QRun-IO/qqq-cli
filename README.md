@@ -162,7 +162,7 @@ eval "$(qqq completion zsh)"                                      # also bash, f
 | `history` | everything you did in the CLI and the TUI on this profile, like a shell history (`history rerun <n>`, `history clear`, `--since`, `--grep`) |
 | `print`, `printer` | print records (`print person 1 2`), table lists (`print list person -w ...`), text (`print text`), follow and cancel print jobs (`print job list\|status\|cancel`), printers and print agents (`printer list\|use\|show\|forget\|devices`); needs the printing extension |
 | `extensions`, and one noun per extension | `esb`, `collab`, `health`, `alerts`, `assistant`, `sql-workbench`, ..., offered when the server has the extension installed |
-| `login`, `logout`, `config`, `cache`, `completion`, `doctor`, `ui` | sign-in, profiles and settings, the metadata cache, shell completion, the environment check, the terminal UI |
+| `login`, `logout`, `config`, `cache`, `completion`, `doctor`, `update`, `changelog`, `ui` | sign-in, profiles and settings, the metadata cache, shell completion, the environment check, update check, running release notes, the terminal UI |
 
 **Output** is a table on a terminal and JSON in a pipe; `-O json|table|text|csv|yaml` (or `QQQ_OUTPUT`)
 chooses, and `-Q` reshapes it with JMESPath, as `aws --query` does. Values are the server's labels and
@@ -235,6 +235,12 @@ qqq ui --brand Makers4                                    # the name the UI show
   `:keys edit`). **Screen readers**: `--screen-reader` or `:reader on`.
 - **Files**: `o` on a file field or attachment views it (images in kitty, WezTerm, Ghostty and iTerm2;
   text in a viewer; the rest in the default app).
+- **Updates and release notes**: `qqq` checks for newer releases in the background (cached 12 h;
+  `QQQ_NO_UPDATE_CHECK=1`, `CI=true`, or F9 > Settings > Check for updates on start turns it off;
+  `qqq update` or `:update` checks immediately and shows the upgrade command for Scoop, Homebrew or npm).
+  Running release notes are compiled into every build and viewable in `qqq ui` via F9 > Help > Release
+  notes (`:whatsnew` / `:changelog`, with `]`/`[` version jump, `v` version picker, `/` filter, `u`
+  check updates, and `c` copy upgrade command) or on the CLI with `qqq changelog`.
 
 - **Home** is the landing screen: greeting and connection, counts, recently viewed records, quick actions,
   application cards, your work (jobs, alerts) and the instance's home widgets. F10, Reset comes back here.

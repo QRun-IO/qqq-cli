@@ -5,6 +5,24 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-07
+
+Patch release adding update checking to `qqq` and `qqq ui`, plus a running release-notes viewer built right into `qqq ui` (and `qqq changelog`). Packages: `@qrun-io/qqq-cli` 1.2.1 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **Update checking (`qqq` and `qqq ui`):** compares the installed version against the latest release (Gitea primary, GitHub mirror fallback), caches the result for 12 hours, and shows the exact upgrade command for your install method (Scoop, Homebrew, npm or binary download).
+  - CLI: `qqq update` (`--notes`, `--cached`, `--json`) checks immediately; interactive CLI commands refresh stale cache non-blockingly and print a one-line notice on `stderr` when out of date (skipped for `--json`, pipes and completions); `qqq doctor` includes a `cli version` check.
+  - TUI: checks in the background on start and surfaces available updates on the splash screen, status bar (`↑ X.Y.Z`), Home › Work panel, F9 › Help › About, and via `:update` / F9 › Help › `Check for updates`.
+  - Opt-out: `QQQ_NO_UPDATE_CHECK=1`, `CI=true`, or F9 › Settings › `Check for updates on start` (`:updates on|off`, saved in `ui.updateCheck`).
+- **Running release notes in `qqq ui` (and `qqq changelog`):** `CHANGELOG.md` is compiled into every binary and package (`scripts/gen-changelog.mjs`, checked by `npm run lint`), so the full version history is always readable offline, with any newer remote release prepended at the top as `[update available]`.
+  - Open in `qqq ui` via F9 › Help › `Release notes (What's new)`, `:whatsnew`, `:changelog [version]`, or `:releases`. Supports scrolling (`↑`/`↓`/`j`/`k`/`PgUp`/`PgDn`), jumping between versions (`]`/`[` or `n`/`p`), a version picker (`v`), keyword filtering (`/`), live update checks (`u`/`r`/`F5`), and copying the upgrade command (`c`).
+  - CLI: `qqq changelog [version]` (`--limit`, `--all`, `--json`).
+
+### Fixed
+
+- `qqq ui` now shows the real `CLI_VERSION` (instead of `dev`) in the status bar and About dialog when `QQQ_UI_BUILD` is not set.
+
 ## [1.2.0] - 2026-12-07
 
 Minor release making `qqq ui` a full working environment: editing in the grid with a conflict check and undo, live updates and notifications, tabs and session restore, your own key bindings, a screen-reader mode, file and image viewing, and loading progress with automatic retries. Packages: `@qrun-io/qqq-cli` 1.2.0 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

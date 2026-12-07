@@ -15,6 +15,37 @@ import { Context, EXIT, describeError, io } from './context.js'
 import { versionText } from './version.js'
 
 export { buildDescription, CLI_VERSION } from './version.js'
+export {
+  DEFAULT_UPDATE_TTL_MS,
+  DEFAULT_UPDATE_URLS,
+  checkForUpdate,
+  compareSemver,
+  detectInstallMethod,
+  formatUpdateNotice,
+  isCacheFresh,
+  isNewerVersion,
+  parseSemver,
+  readCachedUpdate,
+  statusFromCache,
+  updateCacheFile,
+  updateCheckEnabled,
+  upgradeCommandFor,
+  writeCachedUpdate,
+  writeUpdateCheckEnabled,
+  type InstallMethod,
+  type UpdateCache,
+  type UpdateCheckOptions,
+  type UpdateStatus,
+} from './updates.js'
+export {
+  bundledReleaseNotes,
+  combinedReleaseNotes,
+  formatReleaseNotesText,
+  parseChangelog,
+  parseRemoteRelease,
+  type ReleaseEntry,
+  type ReleaseSection,
+} from './release-notes.js'
 import { registerApi } from './commands/api.js'
 import { registerAudit } from './commands/audit.js'
 import { registerAuth } from './commands/auth.js'
@@ -35,6 +66,7 @@ import { registerSavedView } from './commands/saved-view.js'
 import { registerRelated } from './commands/related.js'
 import { registerTable } from './commands/table.js'
 import { registerUi } from './commands/ui.js'
+import { registerUpdate } from './commands/update.js'
 import { registerWidget } from './commands/widget.js'
 
 /** Builds a fresh program (a new Context per run). */
@@ -81,6 +113,7 @@ export function createProgram(): Command {
   registerHelp(program, ctx)
   registerHistory(program, ctx)
   registerUi(program, ctx)
+  registerUpdate(program, ctx)
 
   /** Flat aliases from 0.1: forward to the noun-verb commands with the same options. */
   function alias(flat: string, noun: string, verb: string, description: string): void {

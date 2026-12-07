@@ -17,6 +17,7 @@ import { EXIT, describeError, exitOnBrokenPipe, isBrokenPipe } from './context.j
 import { createProgram } from './program.js'
 import { importLegacyCredentials } from './session.js'
 import { recordInvocation } from './commands/history.js'
+import { checkForUpdate, formatUpdateNotice, isCacheFresh, readCachedUpdate, statusFromCache, updateCheckEnabled } from './updates.js'
 
 exitOnBrokenPipe()
 const program = createProgram()
@@ -24,9 +25,33 @@ const program = createProgram()
 // ends the process itself (the TUI, Ctrl-C at a prompt). Capture argv before bundled `qqq ui` mutates it.
 const rawArgv = process.argv.slice(2)
 const startedAt = Date.now()
+const firstWord = rawArgv.find((a) => !a.startsWith('-'))
+const quietUpdateCmd = rawArgv.includes('--json')
+  || rawArgv.includes('--output=json')
+  || rawArgv.some((a, i) => (a === '-O' || a === '--output') && rawArgv[i + 1] === 'json')
+  || firstWord === '__complete'
+  || firstWord === 'ui'
+  || firstWord === 'update'
+  || firstWord === 'completion'
+const showPassiveUpdate = Boolean(process.stderr.isTTY) && !quietUpdateCmd && updateCheckEnabled()
+let passiveNotice: string | undefined
+if (showPassiveUpdate) {
+  const cached = readCachedUpdate()
+  if (cached) {
+    const status = statusFromCache(cached, {}, true)
+    if (status.updateAvailable) passiveNotice = formatUpdateNotice(status)
+  }
+  if (!isCacheFresh(cached)) {
+    // Refresh the cache concurrently while the command runs; never blocks command exit.
+    void checkForUpdate({ timeoutMs: 2500 }).then((fresh) => {
+      if (fresh.updateAvailable) passiveNotice = formatUpdateNotice(fresh)
+    }).catch(() => undefined)
+  }
+}
 process.once('exit', (code) => {
   const opts = program.opts<{ profile?: string; server?: string }>()
   recordInvocation(rawArgv, { profile: opts.profile, server: opts.server }, typeof process.exitCode === 'number' ? process.exitCode : code, startedAt)
+  if (passiveNotice) process.stderr.write(`\n${passiveNotice}\n`)
 })
 importLegacyCredentials().then(() => program.parseAsync()).catch((error: unknown) => {
   if (error instanceof CommanderError) {

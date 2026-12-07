@@ -11,6 +11,7 @@
  */
 
 import { openRealtimeStream, type RealtimeMessage } from '@qrun-io/qqq-ui-api-client'
+import type { UpdateStatus } from '@qrun-io/qqq-cli/program'
 import { History, MetaDataIndex, addRecent, currentCredential, readIdleMinutes, type MetaDataDocument, type RecentItem } from '@qrun-io/qqq-core'
 import { TUI_CHANNEL, TuiClient, type VersionInfo } from './client'
 import { charOf, isPrintable, normalizeKeypad, type Key } from './keys'
@@ -58,6 +59,8 @@ export interface Settings {
   liveUpdates?: boolean
   /** What a notification does in the terminal: bell, desktop (OSC 9 and bell) or nothing (ui.notifications; default desktop). */
   notifications?: NotifyMode
+  /** Check for newer qqq releases on start (ui.updateCheck; default on). */
+  updateCheck?: boolean
 }
 
 export interface Status {
@@ -127,6 +130,10 @@ export class AppStore {
   overlays: Overlay[] = []
   /** Help-authoring mode (:helpkeys): F1 shows every help slot's key. */
   helpKeys = false
+  /** Latest update-check result for this binary (updates.ts). */
+  updateStatus?: UpdateStatus
+  /** True while an update check request is in flight. */
+  updateChecking = false
   focus: 'content' | 'sidebar' | 'assistant' = 'content'
   /** The assistant panel (kept while closed, so reopening finds the conversation). */
   assistant?: AssistantPanel
