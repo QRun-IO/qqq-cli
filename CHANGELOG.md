@@ -5,6 +5,10 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
+Minor release making `qqq ui` a full working environment: editing in the grid with a conflict check and undo, live updates and notifications, tabs and session restore, your own key bindings, a screen-reader mode, file and image viewing, and loading progress with automatic retries. Packages: `@qrun-io/qqq-cli` 1.2.0 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
 ### Added
 
 - **Edit in the grid:** Ctrl+E (or `i`) edits the cell under the cursor with the form's editor for that field. Enter saves, Tab and Shift+Tab save and move across, ↑↓ save and move rows, Esc cancels. A cell that cannot be edited (key, server-set, joined, file, no edit permission) says why.
