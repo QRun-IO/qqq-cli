@@ -127,7 +127,7 @@ export function registerProfileCommands(profile: Command, ctx: () => Context): v
           name, short: shortNameOf(name, p), server: p.server, default: cfg.defaultProfile === name ? '*' : '',
           signedIn: login ? (login.kind === 'session' ? 'session' : 'oauth2') : '', authMode: p.authMode ?? 'auto', user: p.user ?? '', lastUsed: p.lastUsedAt ?? '',
           ...(probe ? { status: probe.reachable ? `UI API ${probe.apiVersion}` : `unreachable: ${probe.error}`, auth: probe.authType ?? '' } : {}),
-          description: descriptionOf(p), note: p.note ?? '',
+          description: descriptionOf(p), brand: p.brand ?? '', note: p.note ?? '',
         })
       }
       c.print({ data: rows, columns: ['name', 'short', 'server', 'default', 'signedIn', ...(options.probe ? ['status', 'auth'] : []), 'lastUsed', 'description'] })
@@ -137,14 +137,15 @@ export function registerProfileCommands(profile: Command, ctx: () => Context): v
     .option('--default', 'make it the default')
     .option('--short <text>', 'a short name of 2 to 6 characters (footer, Home header); default: from the name')
     .option('--description <text>', 'what the server is')
+    .option('--brand <name>', 'the name qqq ui shows for itself with this profile (splash, window title), e.g. Makers4')
     .option('--auth-mode <mode>', `how to sign in to an OAuth2 server: ${AUTH_MODES.join(', ')} (default auto: ask)`)
     .option('--note <text>', 'a note (1.0.0-rc.1; shown when there is no description)')
     .option('--check', 'refuse unless the server answers /qqq/v1/version')
-    .action(async (name: string, server: string, options: { default?: boolean; short?: string; description?: string; authMode?: string; note?: string; check?: boolean }) => {
+    .action(async (name: string, server: string, options: { default?: boolean; short?: string; description?: string; brand?: string; authMode?: string; note?: string; check?: boolean }) => {
       const c = ctx()
       if (!PROFILE_NAME.test(name)) throw new UsageError('Profile names are letters, digits, dots, dashes and underscores.')
       const o = origin(server)
-      const fields: Profile = { server: o, note: options.note, short: short(options.short) || undefined, description: options.description, authMode: authMode(options.authMode) }
+      const fields: Profile = { server: o, note: options.note, short: short(options.short) || undefined, description: options.description, brand: options.brand?.trim() || undefined, authMode: authMode(options.authMode) }
       if (options.check) await check(c, o)
       upsertProfile(name, Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as unknown as Profile, { makeDefault: options.default })
       c.note(`Profile "${name}" (${shortNameOf(name, readConfig().profiles[name])}) -> ${o}${options.default ? ' (default)' : ''}.`)
@@ -154,18 +155,19 @@ export function registerProfileCommands(profile: Command, ctx: () => Context): v
     .option('--server <url>', 'a new server address (sign in again afterwards)')
     .option('--short <text>', 'a short name of 2 to 6 characters; empty: back to the default')
     .option('--description <text>', 'what the server is; empty removes it')
+    .option('--brand <name>', 'the name qqq ui shows for itself with this profile; empty: back to qqq')
     .option('--auth-mode <mode>', `${AUTH_MODES.join(', ')}`)
     .option('--note <text>', 'the 1.0.0-rc.1 note; empty removes it')
     .option('--rename <new-name>', 'give the profile a new name (sign in again afterwards)')
     .option('--check', 'refuse unless the (new) server answers /qqq/v1/version')
-    .action(async (name: string, options: { server?: string; short?: string; description?: string; authMode?: string; note?: string; rename?: string; check?: boolean }) => {
+    .action(async (name: string, options: { server?: string; short?: string; description?: string; brand?: string; authMode?: string; note?: string; rename?: string; check?: boolean }) => {
       const c = ctx()
       const current = readConfig().profiles[name]
       if (!current) throw new UsageError(`No profile "${name}".`)
       const changes: Partial<Profile> = {}
       const clear: Array<keyof Profile> = []
       if (options.server !== undefined) changes.server = origin(options.server)
-      for (const [key, value] of [['short', short(options.short)], ['description', options.description], ['note', options.note]] as const) {
+      for (const [key, value] of [['short', short(options.short)], ['description', options.description], ['brand', options.brand?.trim()], ['note', options.note]] as const) {
         if (value === undefined) continue
         if (value === '') clear.push(key)
         else changes[key] = value

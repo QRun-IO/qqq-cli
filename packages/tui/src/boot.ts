@@ -5,6 +5,7 @@
 
 /** Builds the store for a run: settings from options, config and environment; sign-in; the first route. */
 
+import { resolveBrand, setBrand } from './brand'
 import { probeServer, readConfig, readTheme, writeTheme, defaultSecretStore, type SecretStore } from '@qrun-io/qqq-core'
 import { PICK_HINT, SPLASH_MIN_MS, planBoot, splashEnabled, type BootPlan } from './boot-plan'
 import { installCommands } from './commands'
@@ -28,6 +29,8 @@ export interface CliArgs {
   mouse?: boolean
   /** --splash / --no-splash for this run; unset: the Splash setting (ui.splash, on by default). */
   splash?: boolean
+  /** --brand: the name the TUI shows for itself (brand.ts); unset: QQQ_BRAND, the profile's, the launch name, qqq. */
+  brand?: string
   check: 'startup' | 'full' | 'off'
   route: string[]
 }
@@ -43,6 +46,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     if (a === '--profile' || a === '-p') out.profile = argv[++i]
     else if (a === '--server' || a === '-s') out.server = argv[++i]
     else if (a === '--theme') out.theme = argv[++i]
+    else if (a === '--brand') out.brand = argv[++i]
+    else if (a.startsWith('--brand=')) out.brand = a.slice('--brand='.length)
     else if (a === '--ascii') out.ascii = true
     else if (a === '--linear') out.linear = true
     else if (a === '--mouse') out.mouse = true
@@ -84,6 +89,7 @@ export function boot(options: BootOptions): AppStore {
     if (THEMES[args.theme]) writeTheme(args.theme)
     else note = `unknown theme "${args.theme}"; themes: ${Object.keys(THEMES).join(', ')}`
   }
+  setBrand(resolveBrand({ flag: args.brand, profile: target?.name }))
   const theme = (args.theme && THEMES[args.theme] ? args.theme : undefined) ?? readTheme(target?.name) ?? DEFAULT_THEME
   const store = new AppStore({ settings: { theme, ascii: args.ascii, linear: args.linear, mouse: args.mouse ?? readMouse(), singleKeys: true, copyCli: readConfig().ui?.copyCliCommands === true, fkeyBar: readFKeyBar() }, quit: options.quit, build: options.build, target, timers: options.timers })
   let secrets: SecretStore | undefined
@@ -97,6 +103,8 @@ export function boot(options: BootOptions): AppStore {
     timers: options.timers,
     afterConnect: (s) => {
       loadKeyboardPreference(s)
+      // the profile in use may carry a brand (Makers4); --brand and QQQ_BRAND still win
+      setBrand(resolveBrand({ flag: args.brand, profile: s.status.profile || s.target?.name }))
       if (args.route.length) {
         const route = args.route
         args.route = []

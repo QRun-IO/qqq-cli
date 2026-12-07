@@ -41,6 +41,8 @@ export interface ProfileInput {
   description: string
   server: string
   authMode: AuthMode
+  /** The name the TUI shows for itself with this profile (empty: qqq). */
+  brand?: string
 }
 
 export interface ServersModelOptions {
@@ -190,7 +192,7 @@ export class ServersModel {
 
   /** Saves a new profile (after `check`). */
   add(input: ProfileInput): void {
-    const fields: Profile = { server: new URL(input.server.trim()).origin, ...(input.short.trim() ? { short: input.short.trim() } : {}), ...(input.description.trim() ? { description: input.description.trim() } : {}), ...(input.authMode !== 'auto' ? { authMode: input.authMode } : {}) }
+    const fields: Profile = { server: new URL(input.server.trim()).origin, ...(input.short.trim() ? { short: input.short.trim() } : {}), ...(input.description.trim() ? { description: input.description.trim() } : {}), ...(input.brand?.trim() ? { brand: input.brand.trim() } : {}), ...(input.authMode !== 'auto' ? { authMode: input.authMode } : {}) }
     upsertProfile(input.name.trim(), fields)
     this.reload()
   }
@@ -208,7 +210,8 @@ export class ServersModel {
     if (!input.short.trim()) clear.push('short')
     if (!input.description.trim()) clear.push('description', 'note')
     if (input.authMode === 'auto') clear.push('authMode')
-    editProfile(name, { server, short: input.short.trim() || undefined, description: input.description.trim() || undefined, authMode: input.authMode === 'auto' ? undefined : input.authMode }, { rename: next !== name ? next : undefined, clear })
+    if (input.brand !== undefined && !input.brand.trim()) clear.push('brand')
+    editProfile(name, { server, short: input.short.trim() || undefined, description: input.description.trim() || undefined, brand: input.brand?.trim() || undefined, authMode: input.authMode === 'auto' ? undefined : input.authMode }, { rename: next !== name ? next : undefined, clear })
     const secrets = this.options.secrets?.()
     if (secrets && (next !== name || server !== before.server)) {
       const old = { name, server: before.server }
@@ -242,6 +245,6 @@ export class ServersModel {
   /** The form's starting values for a profile (or empty for a new one). */
   inputOf(name?: string): ProfileInput {
     const p = name ? readConfig().profiles[name] : undefined
-    return { name: name ?? '', short: p?.short ?? '', description: p ? descriptionOf(p) : '', server: p?.server ?? '', authMode: p?.authMode ?? 'auto' }
+    return { name: name ?? '', short: p?.short ?? '', description: p ? descriptionOf(p) : '', server: p?.server ?? '', authMode: p?.authMode ?? 'auto', brand: p?.brand ?? '' }
   }
 }

@@ -56,6 +56,8 @@ export interface Profile {
   short?: string
   /** Free text: what the server is (shown in the Servers dialog and `qqq profile list`). */
   description?: string
+  /** The name the terminal UI shows for itself with this profile (splash, window title, About), e.g. `Makers4`; default `qqq`. */
+  brand?: string
   /** How to sign in to an OAuth2 server: ask (auto, the default), the browser (PKCE) or the device flow. */
   authMode?: AuthMode
   /** Who signed in last (display name), recorded when the TUI connects; no secret. */

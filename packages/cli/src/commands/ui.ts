@@ -37,20 +37,22 @@ export function tuiEntry(): string {
 export function registerUi(program: Command, _ctx: () => Context): void {
   program.command('ui [route...]')
     .description('Open the terminal UI (OpenTUI on Bun). A route opens a screen directly, in the CLI grammar: `qqq ui table query person -w "lastName STARTS_WITH S"`, `qqq ui table get person 3`, `qqq ui process run sleepInteractive`.')
-    .option('--theme <name>', 'high-contrast (default), classic or light; saved for next time')
+    .option('--theme <name>', 'high-contrast (default), classic, light; or with their own background: black, paper, vt-green, vt-amber, vt-white, retro-blue, solarized-dark, solarized-light. Saved for next time')
     .option('--ascii', 'ASCII glyphs instead of box drawing and block characters')
     .option('--linear', 'one region at a time, no side pane (as QQQ_UI_LINEAR=1)')
     .option('--mouse', 'mouse on for this run (the saved Mouse setting is on by default)')
     .option('--no-mouse', 'mouse off for this run: plain terminal text selection')
+    .option('--brand <name>', 'the name the UI shows for itself (splash, window title, About), e.g. Makers4; also QQQ_BRAND, a profile\'s --brand, or the name the binary is started as')
     .option('--check', 'check the terminal and tmux setup, offer fixes, and exit')
     .option('--no-check', 'skip the quick terminal check at startup')
     .allowUnknownOption(true)
-    .action(async (route: string[], options: { theme?: string; ascii?: boolean; linear?: boolean; mouse?: boolean; check?: boolean }) => {
+    .action(async (route: string[], options: { theme?: string; brand?: string; ascii?: boolean; linear?: boolean; mouse?: boolean; check?: boolean }) => {
       const globals = program.opts<{ profile?: string; server?: string }>()
       const args: string[] = []
       if (globals.profile) args.push('--profile', globals.profile)
       if (globals.server) args.push('--server', globals.server)
       if (options.theme) args.push('--theme', options.theme)
+      if (options.brand) args.push('--brand', options.brand)
       if (options.ascii) args.push('--ascii')
       if (options.linear) args.push('--linear')
       if (options.mouse === true) args.push('--mouse')

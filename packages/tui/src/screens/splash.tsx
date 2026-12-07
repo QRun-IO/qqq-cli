@@ -20,7 +20,8 @@ import { PICK_HINT, splashWait, type BootPlan } from '../boot-plan'
 import type { Key } from '../keys'
 import { charOf } from '../keys'
 import { ProfileFormOverlay, ServersOverlay, serversDialogMetrics } from '../overlays/servers'
-import { blockText, blockWidth } from '../saver/font'
+import { brand } from '../brand'
+import { blockText, blockWidth, canDraw } from '../saver/font'
 import { queryFrame, querySize } from '../saver/query-art'
 import { ServersModel } from '../servers'
 import type { AppStore, Target } from '../store'
@@ -56,6 +57,8 @@ const SPINNER_ASCII = ['|', '/', '-', '\\']
 
 export interface SplashLayoutInput {
   ascii: boolean
+  /** The wordmark: the brand (brand.ts), `qqq` by default. */
+  brand?: string
   pose: { blink: boolean; wag: boolean }
   status: SplashSeg
   /** Lines under the status (a sign-in address, a device code). */
@@ -91,7 +94,10 @@ export function splashLayout(width: number, height: number, input: SplashLayoutI
   const header = input.anchor === 'top'
   const rowsBelow = header ? input.reserve ?? 0 : below.length + 1
   const tier = splashTier(width, height, rowsBelow)
-  const mark = blockText('qqq', input.ascii)
+  const name = input.brand ?? brand()
+  // block letters when the font has every character and they fit; else the name as text
+  const drawable = canDraw(name) && blockWidth(name) <= width
+  const mark = drawable ? blockText(name, input.ascii) : [name]
   const lines: SplashLine[] = []
   if (tier === 'large') {
     for (const row of queryFrame('large', input.pose, input.ascii)) lines.push([{ text: row, tone: 'art' }])
@@ -103,7 +109,7 @@ export function splashLayout(width: number, height: number, input: SplashLayoutI
   } else if (tier === 'compact') {
     // the small Query beside the wordmark, the tagline under the wordmark
     const art = queryFrame('small', input.pose, input.ascii)
-    const right = Math.max(blockWidth('qqq'), SPLASH_TAGLINE.length)
+    const right = Math.max(drawable ? blockWidth(name) : name.length, SPLASH_TAGLINE.length)
     // the wordmark and the tagline (a row apart) centred against Query's height
     const from = Math.max(0, Math.floor((art.length - mark.length - 2) / 2))
     const taglineRow = Math.min(art.length - 1, from + mark.length + 1)
@@ -114,8 +120,8 @@ export function splashLayout(width: number, height: number, input: SplashLayoutI
     })
     lines.push([{ text: versionLine(), tone: 'dim' }])
   } else {
-    if (width >= blockWidth('qqq') && height >= 7 + rowsBelow) for (const row of mark) lines.push([{ text: row, tone: 'mark' }])
-    else lines.push([{ text: 'qqq', tone: 'mark' }])
+    if (drawable && height >= 7 + rowsBelow) for (const row of mark) lines.push([{ text: row, tone: 'mark' }])
+    else lines.push([{ text: name, tone: 'mark' }])
     lines.push([{ text: SPLASH_TAGLINE, tone: 'fg' }])
     lines.push([{ text: versionLine(), tone: 'dim' }])
   }
@@ -202,7 +208,7 @@ export class SplashScreen implements Screen {
   }
 
   title(): string {
-    return 'qqq'
+    return brand()
   }
 
   fkeys(): FKeyLabels {
