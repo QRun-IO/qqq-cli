@@ -21,11 +21,11 @@ const jwt = `${b64({ alg: 'none' })}.${b64({ email: 'device@x.test', sub: 'u1', 
 interface Server {
   stub: Stub
   /** What the server answers: its auth type and values, its features, and how terminal login polls end. */
-  state: { type: string; values: J; features: string[]; pollAnswers: J[]; sessions: Set<string> }
+  state: { type: string; values: J; features: string[]; pollAnswers: J[]; sessions: Set<string>; failLogout?: boolean }
 }
 
 async function startServer(): Promise<Server> {
-  const state: Server['state'] = { type: 'OAUTH2', values: {}, features: ['terminalLogin'], pollAnswers: [], sessions: new Set() }
+  const state: Server['state'] = { type: 'OAUTH2', values: {}, features: ['terminalLogin'], pollAnswers: [], sessions: new Set(), failLogout: false }
   let challenge = ''
   let polls = 0
   let stub: Stub
@@ -48,7 +48,7 @@ async function startServer(): Promise<Server> {
       return answer
     }],
     // the provider (issuer = the stub itself), for --device and older servers
-    [/^GET \/\.well-known\/openid-configuration$/, () => ({ issuer: stub.url, token_endpoint: `${stub.url}/oauth/token`, device_authorization_endpoint: `${stub.url}/oauth/device` })],
+    [/^GET \/\.well-known\/openid-configuration$/, () => ({ issuer: stub.url, token_endpoint: `${stub.url}/oauth/token`, device_authorization_endpoint: `${stub.url}/oauth/device`, end_session_endpoint: `${stub.url}/oauth/end-session` })],
     [/^POST \/oauth\/device$/, () => ({ device_code: 'dc', user_code: 'DEVI-CODE', verification_uri: `${stub.url}/activate`, expires_in: 300, interval: 1 })],
     [/^POST \/oauth\/token$/, () => ({ access_token: jwt, refresh_token: 'r1', expires_in: 3600, token_type: 'Bearer' })],
     [/^POST \/manageSession$/, (r) => {
@@ -67,6 +67,7 @@ async function startServer(): Promise<Server> {
       return new StubResponse(401, { code: 'UNAUTHENTICATED', message: 'Session not found.' })
     }],
     [/^POST \/logout$/, (r) => {
+      if (state.failLogout) return new StubResponse(500, { message: 'Logout backend down' })
       for (const s of [...state.sessions]) if (String(r.headers.cookie ?? '').includes(`sessionUUID=${s}`)) state.sessions.delete(s)
       return {}
     }],
@@ -93,6 +94,7 @@ describe('qqq login: Server-Mediated Terminal Login by default', () => {
     server.state.sessions.clear()
     server.state.features = ['terminalLogin']
     server.state.values = {}
+    server.state.failLogout = false
   })
   after(() => box?.dispose())
 
@@ -191,5 +193,31 @@ describe('qqq login: Server-Mediated Terminal Login by default', () => {
     const later = server.stub.requests.filter((q) => q.path === '/metaData').at(-1)!
     assert.match(String(later.headers.cookie), /sessionUUID=ms-\d/)
     assert.equal(later.headers.authorization, undefined)
+  })
+
+  test('logout warns when server logout fails while still clearing local credentials', async () => {
+    server.state.type = 'OAUTH2'
+    server.state.pollAnswers = [{ status: 'APPROVED', authType: 'OAUTH2', sessionUUID: 'tl-fail', user: { email: 'pat@x.test' } }]
+    const login = await qqq(['login', '--no-open'])
+    assert.equal(login.code, 0, login.stderr)
+    server.state.failLogout = true
+    const out = await qqq(['logout'])
+    assert.equal(out.code, 0, out.stderr)
+    assert.match(out.stderr, /warning: server logout failed/i)
+    assert.match(out.stderr, /Removed local sign-in/i)
+    assert.equal(server.state.sessions.has('tl-fail'), true)
+    assert.match((await qqq(['logout'])).stderr, /Not signed in/)
+  })
+
+  test('logout --provider-logout works for OAUTH2 Server-Mediated Terminal Login sessions', async () => {
+    server.state.type = 'OAUTH2'
+    server.state.values = { baseUrl: server.stub.url, clientId: 'qqq-web' }
+    server.state.pollAnswers = [{ status: 'APPROVED', authType: 'OAUTH2', sessionUUID: 'tl-prov', user: { email: 'pat@x.test' } }]
+    const login = await qqq(['login', '--no-open'])
+    assert.equal(login.code, 0, login.stderr)
+    const out = await qqq(['logout', '--provider-logout', '--no-open'])
+    assert.equal(out.code, 0, out.stderr)
+    assert.ok(out.stderr.includes(`${server.stub.url}/oauth/end-session`), out.stderr)
+    assert.equal(server.state.sessions.size, 0)
   })
 })

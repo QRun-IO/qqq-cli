@@ -157,6 +157,24 @@ export function registerAuth(program: Command, ctx: () => Context): void {
       const origin = t.server
       // an unreadable stored sign-in is still removed (that is how it gets replaced)
       const login = await getLogin(t).catch(() => undefined)
+      let serverLogoutFailed = false
+      let serverEndSessionUrl: string | undefined
+      if (login?.kind === 'session') {
+        try {
+          const response = await c.call('logout', {})
+          const data = (response.data ?? response) as unknown as Record<string, unknown> | undefined
+          if (typeof data?.endSessionUrl === 'string' && data.endSessionUrl) {
+            serverEndSessionUrl = data.endSessionUrl
+          }
+        } catch (error) {
+          if (error instanceof UiApiError && error.status === 401) {
+            c.note('The server session had already expired.')
+          } else {
+            serverLogoutFailed = true
+            c.note(`warning: server logout failed (${error instanceof Error ? error.message : String(error)}); local credentials will still be removed.`)
+          }
+        }
+      }
       if (options.providerLogout && login && login.kind !== 'session') {
         try {
           const revoked = login.tokens.refreshToken ? await revokeToken(login.config, login.tokens.refreshToken) : false
@@ -176,16 +194,45 @@ export function registerAuth(program: Command, ctx: () => Context): void {
           c.note(`Could not read the provider end-session URL: ${error instanceof Error ? error.message : String(error)}`)
         }
       } else if (options.providerLogout && login?.kind === 'session') {
-        c.note('This sign-in is a server session, not an OAuth2 sign-in; there is no provider session to end.')
-      }
-      if (login?.kind === 'session') {
-        try {
-          await c.call('logout', {})
-        } catch {
-          // the session may already be gone
+        const authType = String(login.authType ?? '').toUpperCase()
+        if (authType === 'OAUTH2' || authType === 'AUTH_0') {
+          try {
+            let url = serverEndSessionUrl
+            if (!url) {
+              const auth = await getAuthenticationMetaData(origin)
+              const values = (auth.values ?? {}) as Record<string, unknown>
+              if (authType === 'AUTH_0') {
+                const baseUrl = typeof values.baseUrl === 'string' ? values.baseUrl.replace(/\/+$/, '') : ''
+                const clientId = typeof values.nativeClientId === 'string' ? values.nativeClientId : typeof values.clientId === 'string' ? values.clientId : ''
+                if (baseUrl && clientId) url = `${baseUrl}/v2/logout?client_id=${encodeURIComponent(clientId)}`
+              } else {
+                const nativeSession = (values.nativeSessionLogin ?? {}) as Record<string, unknown>
+                const issuer = [nativeSession.issuer, values.issuer, values.baseUrl].find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                const clientId = [values.clientId, values.nativeClientId].find((v): v is string => typeof v === 'string' && v.trim().length > 0) ?? ''
+                if (issuer) url = await endSessionUrl({ issuer, clientId, scope: '' })
+              }
+            }
+            if (url) {
+              c.note(`End the provider session${options.open ? ' (opening your browser)' : ''}:\n\n  ${url}\n`)
+              if (options.open) openInBrowser(url)
+            } else {
+              c.note('The provider publishes no end_session_endpoint; sign out there yourself to end its session.')
+            }
+          } catch (error) {
+            c.note(`Could not read the provider end-session URL: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        } else {
+          c.note(`This sign-in (${authType.toLowerCase() || 'session'}) has no external provider session to end.`)
         }
       }
-      c.note((await removeLogin(t)) ? `Signed out of ${origin} (profile "${t.name}").` : `Not signed in to ${origin}.`)
+      const removed = await removeLogin(t)
+      if (!removed) {
+        c.note(`Not signed in to ${origin}.`)
+      } else if (serverLogoutFailed) {
+        c.note(`Removed local sign-in for ${origin} (profile "${t.name}"), but server session invalidation failed (see warning above).`)
+      } else {
+        c.note(`Signed out of ${origin} (profile "${t.name}").`)
+      }
     })
 
   program.command('whoami')

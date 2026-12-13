@@ -77,3 +77,30 @@ test('sign out ends the server session (POST /logout with the cookie) and return
   expect(logout.cookie).toBe('sessionUUID=test-session')
   expect(auth.sessions.size).toBe(0)
 })
+
+test('sign out reports a warning when server logout fails while still clearing local credentials', async () => {
+  const auth: FakeAuth = { type: 'MOCK', sessions: new Set(['test-session']), failLogout: true }
+  const secrets = memorySecrets()
+  h = await startTui(120, 36, { auth, secrets })
+  await command(h, 'signout')
+  await waitFor(h, (x) => x.includes('Sign out of'))
+  await key('y')
+  const frame = await waitFor(h, (x) => h!.store.screen?.kind === 'signin' && /server logout failed/i.test(x))
+  expect(frame).toMatch(/warning: server logout failed/i)
+  expect(await secrets().get('fake@http://fake.test')).toBeUndefined()
+  expect(auth.sessions.has('test-session')).toBe(true)
+})
+
+test('OAUTH2 server-session sign out offers two-tier choice (app-only vs provider logout)', async () => {
+  const auth: FakeAuth = { type: 'OAUTH2', sessions: new Set(['tl-session']) }
+  const secrets = memorySecrets()
+  await secrets().set('fake@http://fake.test', JSON.stringify({ kind: 'session', authType: 'OAUTH2', sessionUUID: 'tl-session', user: { email: 'pat@fake.test' }, createdAt: '2026-12-12T00:00:00Z' }))
+  h = await startTui(120, 36, { auth, secrets })
+  await command(h, 'signout')
+  const overlay = await waitFor(h, (x) => x.includes('Sign out here') && x.includes('Sign out and end the provider session'))
+  expect(overlay).toContain('Sign out and end the provider session')
+  await enter()
+  await waitFor(h, () => h!.store.screen?.kind === 'signin')
+  expect(auth.sessions.size).toBe(0)
+  expect(await secrets().get('fake@http://fake.test')).toBeUndefined()
+})

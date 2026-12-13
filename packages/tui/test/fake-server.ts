@@ -106,6 +106,8 @@ export interface FakeAuth {
   sessions: Set<string>
   /** values of the authentication metadata (OAUTH2: nativeClientId, baseUrl). */
   values?: Record<string, unknown>
+  /** When true, POST /logout returns HTTP 500 to test backend-logout error reporting. */
+  failLogout?: boolean
   /**
    * Server-Mediated Terminal Login: when set, /version lists `terminalLogin` and the poll answers
    * come from `polls` in order (the last repeats); `starts` and `pollBodies` record what was sent.
@@ -163,6 +165,7 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
         return json(answer)
       }
       if (path === '/logout') {
+        if (auth.failLogout) return json({ message: 'Logout backend unavailable' }, 500)
         const uuid = /sessionUUID=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]
         if (uuid) auth.sessions.delete(uuid)
         return json({})

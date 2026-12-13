@@ -774,6 +774,19 @@ export class Commands implements CommandsLike {
         s.push(new SignInScreen(s, deps, target, note))
       })
     }
+    const endServerSession = async (): Promise<{ ok: boolean; note: string; endSessionUrl?: string }> => {
+      if (!s.client) return { ok: true, note: 'signed out' }
+      try {
+        const response = await s.client.call('logout')
+        const data = ((response as { data?: unknown } | undefined)?.data ?? response) as Record<string, unknown> | undefined
+        const endSession = typeof data?.endSessionUrl === 'string' && data.endSessionUrl ? data.endSessionUrl : undefined
+        return { ok: true, note: 'signed out', endSessionUrl: endSession }
+      } catch (e) {
+        const status = e && typeof e === 'object' && 'status' in e ? (e as { status?: unknown }).status : undefined
+        if (status === 401) return { ok: true, note: 'signed out (server session already expired)' }
+        return { ok: false, note: `signed out locally; warning: server logout failed (${errorText(e)})` }
+      }
+    }
     import('@qrun-io/qqq-core').then(({ readLogin }) => readLogin(deps.secrets(), target)).then((login) => {
       if (login?.kind === 'oauth') {
         type How = 'here' | 'provider'
@@ -801,35 +814,72 @@ export class Commands implements CommandsLike {
         }))
         return
       }
+      if (login?.kind === 'session' && login.authType === 'OAUTH2') {
+        type How = 'here' | 'provider'
+        s.open(new ChoiceOverlay<How>(s, `Sign out of ${target.server}`, [
+          { label: 'Sign out here', value: 'here', detail: 'end the server session' },
+          { label: 'Sign out and end the provider session', value: 'provider', detail: 'end server session + OIDC logout in browser' },
+        ], (how) => {
+          void (async () => {
+            const serverResult = await endServerSession()
+            if (how === 'here') return finish(serverResult.note)
+            let note = serverResult.note
+            try {
+              let url = serverResult.endSessionUrl
+              if (!url) {
+                const { endSessionUrl, getAuthenticationMetaData } = await import('@qrun-io/qqq-ui-api-client')
+                const meta = await getAuthenticationMetaData(target.server, deps.fetch)
+                const values = (meta.values ?? {}) as Record<string, unknown>
+                const nativeSession = (values.nativeSessionLogin ?? {}) as Record<string, unknown>
+                const issuer = [nativeSession.issuer, values.issuer, values.baseUrl].find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                const clientId = [values.clientId, values.nativeClientId].find((v): v is string => typeof v === 'string' && v.trim().length > 0) ?? ''
+                if (issuer) url = await endSessionUrl({ issuer, clientId, scope: '' }, {}, deps.fetch)
+              }
+              if (url) {
+                if (process.env.QQQ_UI_NO_BROWSER !== '1') {
+                  const { openInBrowser } = await import('@qrun-io/qqq-cli/browser-login')
+                  openInBrowser(url)
+                }
+                note += `; ending the provider session in the browser (${url})`
+              } else {
+                note += '; the provider publishes no end-session address'
+              }
+            } catch (e) {
+              note += `; could not open provider logout: ${errorText(e)}`
+            }
+            finish(note)
+          })()
+        }))
+        return
+      }
       if (login?.kind === 'session' && login.authType === 'AUTH_0') {
         type How = 'here' | 'provider'
         s.open(new ChoiceOverlay<How>(s, `Sign out of ${target.server}`, [
           { label: 'Sign out here', value: 'here', detail: 'end the server session' },
           { label: 'Sign out and end the Auth0 session', value: 'provider', detail: 'v2/logout in the browser' },
         ], (how) => {
-          void s.client?.call('logout').catch(() => undefined).finally(() => {
-            if (how === 'here') return finish('signed out')
-            void (async () => {
-              let note = 'signed out'
-              try {
-                const [{ getAuthenticationMetaData }, { auth0LogoutUrl, auth0Values }] = await Promise.all([import('@qrun-io/qqq-ui-api-client'), import('./auth0')])
-                const url = auth0LogoutUrl(auth0Values((await getAuthenticationMetaData(target.server, deps.fetch)).values as Record<string, unknown> | undefined))
-                if (process.env.QQQ_UI_NO_BROWSER !== '1') {
-                  const { openInBrowser } = await import('@qrun-io/qqq-cli/browser-login')
-                  openInBrowser(url)
-                }
-                note = `signed out; ending the Auth0 session in the browser (${url})`
-              } catch (e) {
-                note = `signed out; could not open Auth0 logout: ${errorText(e)}`
+          void (async () => {
+            const serverResult = await endServerSession()
+            if (how === 'here') return finish(serverResult.note)
+            let note = serverResult.note
+            try {
+              const [{ getAuthenticationMetaData }, { auth0LogoutUrl, auth0Values }] = await Promise.all([import('@qrun-io/qqq-ui-api-client'), import('./auth0')])
+              const url = serverResult.endSessionUrl ?? auth0LogoutUrl(auth0Values((await getAuthenticationMetaData(target.server, deps.fetch)).values as Record<string, unknown> | undefined))
+              if (process.env.QQQ_UI_NO_BROWSER !== '1') {
+                const { openInBrowser } = await import('@qrun-io/qqq-cli/browser-login')
+                openInBrowser(url)
               }
-              finish(note)
-            })()
-          })
+              note += `; ending the Auth0 session in the browser (${url})`
+            } catch (e) {
+              note += `; could not open Auth0 logout: ${errorText(e)}`
+            }
+            finish(note)
+          })()
         }))
         return
       }
       s.confirm(`Sign out of ${target.server}?`, () => {
-        s.client?.call('logout').catch(() => undefined).finally(() => finish('signed out'))
+        void endServerSession().then((res) => finish(res.note))
       })
     }).catch((e) => s.error(e))
   }
