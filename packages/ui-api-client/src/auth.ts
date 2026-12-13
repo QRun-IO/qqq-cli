@@ -246,7 +246,13 @@ export async function revokeToken(config: NativeSignInConfig, token: string, tok
   return true
 }
 
-/** The provider's end-session URL (OIDC RP-initiated logout), or undefined when it has none. */
+/**
+ * The provider's end-session URL (OIDC RP-initiated logout) with `client_id`, or undefined when it
+ * has none. Native clients leave out `idToken`: an `id_token_hint` in a URL that is printed, logged
+ * or handed to a browser opener exposes the ID token, and providers accept `client_id` (with an
+ * optional `post_logout_redirect_uri`) instead. Pass it only where the URL is never shown, and
+ * always show a URL through `redactUrl`.
+ */
 export async function endSessionUrl(config: NativeSignInConfig, options: { idToken?: string; postLogoutRedirectUri?: string } = {}, fetchImpl: typeof fetch = fetch): Promise<string | undefined> {
   const ep = await discoverProvider(config.issuer, fetchImpl)
   if (!ep.endSessionEndpoint) return undefined

@@ -16,10 +16,10 @@ import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
-  UiApiError, createUiApiClient, getNativeSignInConfig, isExpiring, keepIdToken, refreshTokens,
+  UiApiError, createUiApiClient, getNativeSignInConfig, isExpiring, keepIdToken, refreshTokens, withCsrfHeader,
   type NativeSignInConfig, type TokenSet, type UiApiClient,
 } from '@qrun-io/qqq-ui-api-client'
-import { defaultSecretStore, readConfig, resolveProfile, sessionCookieHeader, type StoredLogin as CoreStoredLogin, upsertProfile, type ResolvedProfile, type SecretStore } from '@qrun-io/qqq-core'
+import { defaultSecretStore, readConfig, removeStoredLogin, resolveProfile, sessionCookieHeader, type LocalLogoutResult, type StoredLogin as CoreStoredLogin, upsertProfile, type ResolvedProfile, type SecretStore } from '@qrun-io/qqq-core'
 
 import { CLI_VERSION } from './version.js'
 
@@ -70,9 +70,17 @@ export async function saveLogin(t: Target, login: StoredLogin, options: { movePr
   await secrets().set(account(t), JSON.stringify(login))
 }
 
-/** Forgets the target's sign-in (the profile stays). */
-export async function removeLogin(t: Target): Promise<boolean> {
-  return secrets().delete(account(t))
+/**
+ * Forgets the target's sign-in (the profile stays): removed from the keyring and from any fallback
+ * secrets file still holding it, each checked; `failed` when any store could not remove it.
+ */
+export async function removeLogin(t: Target): Promise<LocalLogoutResult> {
+  return removeStoredLogin(secrets(), t)
+}
+
+/** Where the target's credential comes from: QQQ_TOKEN (an override no sign-out removes), the stored sign-in, or nothing. */
+export function credentialSource(env: NodeJS.ProcessEnv = process.env): 'env' | 'stored' {
+  return env.QQQ_TOKEN ? 'env' : 'stored'
 }
 
 /** The stored sign-in of the target, if any. */
@@ -136,7 +144,8 @@ function sessionIdFetch(t: Target): typeof fetch {
     const request = new Request(input as RequestInfo, init)
     const login = process.env.QQQ_TOKEN ? undefined : await getLogin(t)
     if (login?.kind === 'session' && login.cookieName === 'sessionId') request.headers.set('Cookie', sessionCookieHeader(login))
-    return fetch(request)
+    // the typed client set X-QQQ-CSRF for a sessionUUID cookie; a sessionId cookie set here needs it too
+    return fetch(withCsrfHeader(request))
   }
 }
 
@@ -173,7 +182,8 @@ export function authenticatedFetch(t: Target): typeof fetch {
       const token = await currentToken(t, force)
       if (token) request.headers.set('Authorization', `Bearer ${token}`)
     }
-    return fetch(request)
+    // cookie-bearing mutations (sessionUUID or sessionId; JSON, multipart uploads, retries) carry X-QQQ-CSRF
+    return fetch(withCsrfHeader(request))
   }
   return async (input, init) => {
     const retryable = init?.body !== undefined ? typeof init.body === 'string' : !(input instanceof Request && input.body !== null)

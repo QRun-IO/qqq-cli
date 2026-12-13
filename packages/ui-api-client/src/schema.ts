@@ -211,6 +211,15 @@ export interface paths {
          *     Frontends should call this endpoint before performing client-side logout
          *     (clearing localStorage, redirecting to IdP logout, etc.) to ensure the
          *     session cannot be resumed.
+         *
+         *     Two-tier logout (since 1.14.0): a 200 answers `status: LOGGED_OUT` only after the
+         *     server session is invalidated; a failed invalidation is a 5xx, never a 200. An app
+         *     sign-out stops there. A company / switch-user sign-out then sends the browser to
+         *     `endSessionUrl` (OIDC RP-Initiated Logout or Auth0 /v2/logout), present when the
+         *     provider has one. An optional `postLogoutRedirectUri` (query parameter or JSON body
+         *     property) is added to it; it must be an https URL (http only on a loopback host) on
+         *     the server's own origin, an allowed CORS origin, or a configured redirect URI, else
+         *     the request is refused with 400 and nothing is invalidated.
          */
         post: operations["logout"];
         delete?: never;
@@ -5261,7 +5270,19 @@ export interface components {
             processName?: string;
             processUUID?: string;
         };
-        LogoutResponseV1: Record<string, never>;
+        LogoutResponseV1: {
+            /** @description LOGGED_OUT: the server session is invalidated and cannot be resumed. A failed invalidation is an error response (5xx), never a 200. Since 1.14.0. */
+            status?: string;
+            /** @description The identity provider's browser logout URL (OIDC RP-Initiated Logout end_session_endpoint with client_id, or Auth0 /v2/logout), carrying the request's validated postLogoutRedirectUri when one was given. Absent when the provider has none or its discovery is unavailable. An app sign-out ignores it; a company / switch-user sign-out sends the browser to it after this response. Never contains secrets or tokens. Since 1.14.0. */
+            endSessionUrl?: string;
+            /** @description Sensitive native provider logout data, only when the request asked for nativeLogout with the current session cookie. */
+            nativeLogoutData?: {
+                issuer?: string;
+                endSessionEndpoint?: string;
+                postLogoutRedirectUri?: string;
+                idTokenHint?: string;
+            };
+        };
         ManageSessionResponseV1: {
             /** @description Unique identifier of the session. Required to be returned on subsequent requests in the sessionUUID Cookie, to prove authentication. Not included when the cookie is HttpOnly or the session was resumed from that cookie. */
             uuid?: string;
@@ -11716,12 +11737,27 @@ export interface operations {
     };
     logout: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional (since 1.14.0): the same as the body property postLogoutRedirectUri; the query parameter wins when both are given. */
+                postLogoutRedirectUri?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description Optional (since 1.14.0): where the identity provider sends the browser after a company / switch-user sign-out (added to endSessionUrl). Must be an https URL (http only on a loopback host) on the server's own origin, an allowed CORS origin, or a configured redirect URI; otherwise 400 and nothing is invalidated. Same as the query parameter. */
+                    postLogoutRedirectUri?: string;
+                    /** @description Optional 1.10 native provider logout. Only the current authenticated cookie can receive sensitive logout data. Absence retains local-only behavior. */
+                    nativeLogout?: {
+                        /** @description Exact registered callback from nativeSessionLogout.postLogoutRedirectUris. */
+                        postLogoutRedirectUri?: string;
+                    };
+                };
+            };
+        };
         responses: {
             /** @description Session has been invalidated */
             200: {

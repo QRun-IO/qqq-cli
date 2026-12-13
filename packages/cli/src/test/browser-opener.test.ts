@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import childProcess from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import { EventEmitter } from 'node:events'
-import { openInBrowser } from '../browser-login.js'
+import { browserLaunchUrl, openInBrowser } from '../browser-login.js'
 
 test('Windows browser opener preserves OAuth query parameters without shell interpretation', { skip: process.platform !== 'win32' }, () => {
   const original = childProcess.spawn
@@ -49,4 +49,22 @@ test('browser opener refuses non-http(s) URLs', () => {
     syncBuiltinESMExports()
   }
   assert.equal(spawned, false)
+})
+
+test('token parameters never reach the browser opener (argv or QQQ_BROWSER_URL)', () => {
+  const original = childProcess.spawn
+  let captured: unknown[] = []
+  childProcess.spawn = ((...args: unknown[]) => {
+    captured = args
+    return Object.assign(new EventEmitter(), { unref() {} })
+  }) as typeof childProcess.spawn
+  syncBuiltinESMExports()
+  const url = 'https://idp.invalid/logout?client_id=web&id_token_hint=ID-TOKEN-SECRET&access_token=AT-SECRET&post_logout_redirect_uri=https%3A%2F%2Fapp.invalid%2F'
+  try { openInBrowser(url) } finally { childProcess.spawn = original; syncBuiltinESMExports() }
+  const [, args, options] = captured as [string, string[], { env: NodeJS.ProcessEnv }]
+  const visible = `${args.join(' ')} ${options.env.QQQ_BROWSER_URL ?? ''}`
+  assert.ok(!visible.includes('ID-TOKEN-SECRET') && !visible.includes('AT-SECRET'), visible)
+  assert.ok(!visible.includes('id_token_hint'), visible)
+  assert.equal(browserLaunchUrl(url), 'https://idp.invalid/logout?client_id=web&post_logout_redirect_uri=https%3A%2F%2Fapp.invalid%2F')
+  assert.equal(browserLaunchUrl('javascript:alert(1)'), undefined)
 })

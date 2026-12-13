@@ -202,7 +202,8 @@ describe('qqq login: Server-Mediated Terminal Login by default', () => {
     assert.equal(login.code, 0, login.stderr)
     server.state.failLogout = true
     const out = await qqq(['logout'])
-    assert.equal(out.code, 0, out.stderr)
+    // local cleanup kept, then a distinct nonzero exit for the server session that is still valid
+    assert.equal(out.code, 7, out.stderr)
     assert.match(out.stderr, /warning: server logout failed/i)
     assert.match(out.stderr, /Removed local sign-in/i)
     assert.equal(server.state.sessions.has('tl-fail'), true)

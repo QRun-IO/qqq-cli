@@ -1224,11 +1224,48 @@
     "/qqq/v1/logout": {
       "post": {
         "summary": "Logout and invalidate session",
-        "description": "Invalidates the current session server-side, deleting it from the session store\nand clearing any cached data. The session cookie is also removed.\n\nFrontends should call this endpoint before performing client-side logout\n(clearing localStorage, redirecting to IdP logout, etc.) to ensure the\nsession cannot be resumed.",
+        "description": "Invalidates the current session server-side, deleting it from the session store\nand clearing any cached data. The session cookie is also removed.\n\nFrontends should call this endpoint before performing client-side logout\n(clearing localStorage, redirecting to IdP logout, etc.) to ensure the\nsession cannot be resumed.\n\nTwo-tier logout (since 1.14.0): a 200 answers `status: LOGGED_OUT` only after the\nserver session is invalidated; a failed invalidation is a 5xx, never a 200. An app\nsign-out stops there. A company / switch-user sign-out then sends the browser to\n`endSessionUrl` (OIDC RP-Initiated Logout or Auth0 /v2/logout), present when the\nprovider has one. An optional `postLogoutRedirectUri` (query parameter or JSON body\nproperty) is added to it; it must be an https URL (http only on a loopback host) on\nthe server's own origin, an allowed CORS origin, or a configured redirect URI, else\nthe request is refused with 400 and nothing is invalidated.",
         "operationId": "logout",
         "tags": [
           "Authentication"
         ],
+        "parameters": [
+          {
+            "name": "postLogoutRedirectUri",
+            "in": "query",
+            "required": false,
+            "description": "Optional (since 1.14.0): the same as the body property postLogoutRedirectUri; the query parameter wins when both are given.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "postLogoutRedirectUri": {
+                    "type": "string",
+                    "description": "Optional (since 1.14.0): where the identity provider sends the browser after a company / switch-user sign-out (added to endSessionUrl). Must be an https URL (http only on a loopback host) on the server's own origin, an allowed CORS origin, or a configured redirect URI; otherwise 400 and nothing is invalidated. Same as the query parameter."
+                  },
+                  "nativeLogout": {
+                    "type": "object",
+                    "description": "Optional 1.10 native provider logout. Only the current authenticated cookie can receive sensitive logout data. Absence retains local-only behavior.",
+                    "properties": {
+                      "postLogoutRedirectUri": {
+                        "type": "string",
+                        "description": "Exact registered callback from nativeSessionLogout.postLogoutRedirectUris."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Session has been invalidated",
@@ -1238,7 +1275,12 @@
                   "$ref": "#/components/schemas/LogoutResponseV1"
                 },
                 "examples": {
-                  "Successful logout": {}
+                  "Successful logout": {
+                    "value": {
+                      "status": "LOGGED_OUT",
+                      "endSessionUrl": "https://idp.example.com/oidc/logout?client_id=qqq-web&post_logout_redirect_uri=https%3A%2F%2Fapp.example.com%2F"
+                    }
+                  }
                 }
               }
             }
@@ -31295,7 +31337,35 @@
         }
       },
       "LogoutResponseV1": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "LOGGED_OUT: the server session is invalidated and cannot be resumed. A failed invalidation is an error response (5xx), never a 200. Since 1.14.0."
+          },
+          "endSessionUrl": {
+            "type": "string",
+            "description": "The identity provider's browser logout URL (OIDC RP-Initiated Logout end_session_endpoint with client_id, or Auth0 /v2/logout), carrying the request's validated postLogoutRedirectUri when one was given. Absent when the provider has none or its discovery is unavailable. An app sign-out ignores it; a company / switch-user sign-out sends the browser to it after this response. Never contains secrets or tokens. Since 1.14.0."
+          },
+          "nativeLogoutData": {
+            "type": "object",
+            "description": "Sensitive native provider logout data, only when the request asked for nativeLogout with the current session cookie.",
+            "properties": {
+              "issuer": {
+                "type": "string"
+              },
+              "endSessionEndpoint": {
+                "type": "string"
+              },
+              "postLogoutRedirectUri": {
+                "type": "string"
+              },
+              "idTokenHint": {
+                "type": "string"
+              }
+            }
+          }
+        }
       },
       "ManageSessionResponseV1": {
         "type": "object",

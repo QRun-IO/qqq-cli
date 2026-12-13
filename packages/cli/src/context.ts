@@ -77,7 +77,8 @@ export function exitOnBrokenPipe(streams: Array<NodeJS.WriteStream> = [process.s
 }
 
 /** Exit codes, as in the design doc (KofTwentyTwo ADR-0031 shape). */
-export const EXIT = { ok: 0, error: 1, usage: 2, auth: 3, transient: 4, notFound: 5, validation: 6, unexpected: 70 } as const
+/** Exit codes; `partial` is a logout that removed the local sign-in but could not end the server session. */
+export const EXIT = { ok: 0, error: 1, usage: 2, auth: 3, transient: 4, notFound: 5, validation: 6, partial: 7, unexpected: 70 } as const
 
 export interface GlobalOptions {
   server?: string
