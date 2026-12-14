@@ -146,7 +146,7 @@ const OUTCOME_LABEL: Record<string, string> = {
 }
 
 /** Describes a pending action's verb, button text, set status, and display text (matches web UI). */
-export function describePendingAction(render: AssistantPendingActionRender, action?: AssistantPendingAction): {
+export function describePendingAction(render: AssistantPendingActionRender, action?: AssistantPendingAction, turnRunning = false): {
   verb: ActionVerb
   deletes: boolean
   isSet: boolean
@@ -156,7 +156,8 @@ export function describePendingAction(render: AssistantPendingActionRender, acti
   status: NonNullable<AssistantPendingAction['status']>
   statusLabel: string
 } {
-  const status = action?.status ?? 'PENDING'
+  const rawStatus = action?.status ?? (turnRunning ? 'PREPARING' : 'PENDING')
+  const status = turnRunning && rawStatus === 'PENDING' ? 'PREPARING' : rawStatus
   const records = render.records ?? action?.records ?? []
   const total = render.recordCount ?? action?.recordCount ?? records.length
   const isSet = total > 0 || records.length > 0
@@ -168,6 +169,7 @@ export function describePendingAction(render: AssistantPendingActionRender, acti
   const confirmLabel = !isSet ? vt.label : verb === 'run' ? `Run on ${total}` : `${vt.label} ${total}`
   let statusLabel: string
   switch (status) {
+    case 'PREPARING': statusLabel = 'Preparing proposal…'; break
     case 'RUNNING': statusLabel = vt.running; break
     case 'EXECUTED': statusLabel = vt.done; break
     case 'FAILED': statusLabel = isSet ? vt.failed : vt.notDone; break
@@ -436,13 +438,14 @@ function renderPendingActionCard(
   state: PendingActionState | undefined,
   width: number,
   addTarget: (target: ChatTarget) => number,
+  turnRunning = false,
 ): ChatLine[] {
   const g = glyphs()
   const b = g.border
     ? { tl: g.border.topLeft, tr: g.border.topRight, bl: g.border.bottomLeft, br: g.border.bottomRight, h: g.border.horizontal, v: g.border.vertical }
     : { tl: '┌', tr: '┐', bl: '└', br: '┘', h: '─', v: '│' }
   const inner = Math.max(8, width - 4)
-  const info = describePendingAction(render, state?.action)
+  const info = describePendingAction(render, state?.action, turnRunning)
   const action = state?.action
   const records = render.records ?? action?.records ?? []
   const out: ChatLine[] = []
@@ -464,8 +467,8 @@ function renderPendingActionCard(
     }
   }
 
-  const statusText = `${info.statusLabel}${action?.resultSummary && info.status !== 'PENDING' ? ` · ${action.resultSummary}` : ''}`
-  const statusStyle: Seg['style'] = info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'err' : info.status === 'PENDING' || info.status === 'RUNNING' ? 'warn' : 'dim'
+  const statusText = `${info.statusLabel}${action?.resultSummary && info.status !== 'PENDING' && info.status !== 'PREPARING' ? ` · ${action.resultSummary}` : ''}`
+  const statusStyle: Seg['style'] = info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'err' : info.status === 'PENDING' || info.status === 'RUNNING' || info.status === 'PREPARING' ? 'warn' : 'dim'
   pushBoxText(statusText, statusStyle, info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'error' : 'card')
 
   for (const ch of render.changes) {
@@ -721,7 +724,7 @@ export function chatDocument(
     }
     for (const render of answer?.renders ?? []) {
       if (render.type === 'pending_action') {
-        lines.push(...renderPendingActionCard(render, n, e.actionStates?.[render.actionId], width, trackTarget))
+        lines.push(...renderPendingActionCard(render, n, e.actionStates?.[render.actionId], width, trackTarget, running))
       } else if (render.type === 'records' && !hasMdTable) {
         lines.push(...renderRecordsBlock(render, width, trackTarget))
       } else if (render.type === 'record' && render.fields.length > 0) {

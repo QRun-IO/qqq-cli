@@ -593,6 +593,25 @@ test('chatDocument renders set pending actions, history, widget, records table, 
   expect(text).toContain('[ Retry ]')
   expect(doc.lines.every((l) => [...l.text].length <= 60)).toBe(true)
   expect(contextLabel({ tableName: 'person', selectedIds: ['1', '2'] }, 'Person')).toBe('Person (2 selected)')
+
+  // While a turn is still streaming (or action is PREPARING), buttons are held back until the turn finishes
+  const preparing = chatDocument([{
+    question: 'draft',
+    startedAt: 0,
+    answer: {
+      conversationId: 1,
+      status: 'RUNNING',
+      text: '',
+      notices: [],
+      numbers: [],
+      links: [],
+      tools: [],
+      renders: [{ type: 'pending_action', actionId: 9, toolName: 'create_record', tableName: 'person', tableLabel: 'Person', summary: 'Create Person', changes: [] }],
+    },
+  }], 60)
+  const prepText = preparing.lines.map((l) => l.text).join('\n')
+  expect(prepText).toContain('Preparing proposal…')
+  expect(prepText).not.toContain('[ Create ]')
 })
 
 test('selectedIds from TableScreen travel in pageContext and ui.navigate opens target beside the panel', async () => {

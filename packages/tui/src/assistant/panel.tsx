@@ -94,6 +94,7 @@ export class AssistantPanel {
   private lastWidth = 56
   private ticker?: ReturnType<typeof setInterval>
   private lastTargets: ChatTarget[] = []
+  private actionRefreshSeq = new Map<number, number>()
 
   constructor(private readonly store: AppStore) {
     this.history = new History(`assistant-${store.target?.name ?? 'default'}`, 500)
@@ -256,10 +257,6 @@ export class AssistantPanel {
           }
           if (event.type === 'tool.start' && typeof event.summary === 'string') exchange.activity = event.summary
           if (event.type === 'turn.phase' && typeof event.label === 'string' && event.label) exchange.activity = event.label
-          if (event.type === 'tool.result' && event.render && typeof event.render === 'object' && (event.render as { type?: unknown }).type === 'pending_action') {
-            const actionId = (event.render as { actionId?: unknown }).actionId
-            if (typeof actionId === 'number') void this.refreshPendingAction(exchange, actionId)
-          }
           if (event.type === 'ui.navigate' && typeof event.href === 'string' && this.autoNavigate) {
             this.handleAutoNavigate(event.href)
           }
@@ -290,12 +287,17 @@ export class AssistantPanel {
 
   /** Fetches the live status of a pending action (`GET /assistant/actions/{id}`). */
   async refreshPendingAction(exchange: Exchange, actionId: number): Promise<void> {
+    const seq = (this.actionRefreshSeq.get(actionId) ?? 0) + 1
+    this.actionRefreshSeq.set(actionId, seq)
     const states = (exchange.actionStates ??= {})
     const entry = (states[actionId] ??= {})
     try {
-      entry.action = await this.assistant().getAction(actionId)
+      const action = await this.assistant().getAction(actionId)
+      if (this.actionRefreshSeq.get(actionId) !== seq) return
+      entry.action = action
       entry.error = undefined
     } catch (e) {
+      if (this.actionRefreshSeq.get(actionId) !== seq) return
       // ignore 404 on older servers/stubs without the action endpoint
       if (!(e instanceof Error && /404|not found/i.test(e.message))) entry.error = errorText(e)
     }
@@ -464,10 +466,6 @@ export class AssistantPanel {
         exchange.answer = partial
         if (event.type === 'tool.start' && typeof event.summary === 'string') exchange.activity = event.summary
         if (event.type === 'turn.phase' && typeof event.label === 'string' && event.label) exchange.activity = event.label
-        if (event.type === 'tool.result' && event.render && typeof event.render === 'object' && (event.render as { type?: unknown }).type === 'pending_action') {
-          const actionId = (event.render as { actionId?: unknown }).actionId
-          if (typeof actionId === 'number') void this.refreshPendingAction(exchange, actionId)
-        }
         this.store.bump()
       },
     }).then((answer) => {

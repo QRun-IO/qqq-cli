@@ -229,7 +229,7 @@ export interface AssistantPendingActionRender {
 }
 
 /** A pending action's live state on the server. */
-export type AssistantPendingActionStatus = 'PENDING' | 'RUNNING' | 'EXECUTED' | 'FAILED' | 'REJECTED' | 'EXPIRED'
+export type AssistantPendingActionStatus = 'PREPARING' | 'PENDING' | 'RUNNING' | 'EXECUTED' | 'FAILED' | 'REJECTED' | 'EXPIRED'
 
 export interface AssistantPendingAction {
   id: number
@@ -1137,7 +1137,7 @@ function normalizeStoredMessage(raw: unknown): AssistantStoredMessage | undefine
 
 function normalizePendingAction(raw: unknown): AssistantPendingAction {
   const a = (raw && typeof raw === 'object' ? raw : {}) as Json
-  const status = a.status === 'RUNNING' || a.status === 'EXECUTED' || a.status === 'FAILED' || a.status === 'REJECTED' || a.status === 'EXPIRED'
+  const status: AssistantPendingActionStatus = a.status === 'PREPARING' || a.status === 'RUNNING' || a.status === 'EXECUTED' || a.status === 'FAILED' || a.status === 'REJECTED' || a.status === 'EXPIRED'
     ? a.status : 'PENDING'
   const records = Array.isArray(a.records)
     ? asList(a.records).map((r) => ({
