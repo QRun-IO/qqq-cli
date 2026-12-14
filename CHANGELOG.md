@@ -5,6 +5,20 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
+Minor release bringing full `qbit-assistant` parity to `qqq ui` and `qqq assistant` (write mode, inline pending-action confirmation cards, conversations switcher, stream resume, server-side cancel, structured renders, attachments, feedback, and access explanation) alongside cross-surface authentication and logout hardening. Packages: `@qrun-io/qqq-cli` 1.3.0, `@qrun-io/qqq-core` 1.2.0, `@qrun-io/qqq-ui-api-client` 1.8.2 (with unchanged `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
+
+### Added
+
+- **Full `qbit-assistant` support in `qqq ui`:**
+  - **Write mode & inline pending-action confirmation cards:** toggle Read-only / Write mode with `F4`; proposed creates, updates, deletes, set actions, bulk loads, and process runs render as interactive cards with `Tab` + `Enter` buttons to confirm or cancel, live status updates, and automatic screen refresh after execution. Buttons stay hidden (`Preparing proposal…`) while a turn is still streaming so proposals cannot flash or race.
+  - **Conversation management & stream durability:** `F3` opens the conversations overlay (switch, rename, delete, unread badges, active-turn indicators); `F5` refreshes pending actions and reattaches active server turns; mid-stream disconnects resume via `/turns/{id}/events?after={seq}` with sequence deduplication and `503 SHUTTING_DOWN` retry.
+  - **Controls, overlays & attachments:** `Ctrl+X` cancels active turns on the server, `F6` opens the assistant actions menu, `F7` uploads and attaches files to the conversation, `F8` explains assistant data access (`explainAccess`), and selected grid rows (`selectedIds`) travel in page context.
+  - **Rich answer rendering & interaction:** structured `records`, `record`, `history`, `widget`, and `presentation` blocks (charts, tables, prompt chips), expandable tool steps, retry on failed turns, `+1`/`-1` feedback, selectable starter prompts, and automatic navigation on `ui.navigate`.
+- **Assistant CLI subcommands (`qqq assistant`):** added `confirm`, `reject`, `conversations`, and `access` subcommands, plus pending-action summaries in `qqq assistant ask`.
+- **Auth & logout hardening (`qqq`, `qqq ui`, `qqq-core`, `qqq-ui-api-client`):** added CSRF helper and token redaction in the UI API client, full OAUTH2 session provider logout support that surfaces server logout failures instead of swallowing them, and hardened keyring/session handling.
+
 ## [1.2.2] - 2026-12-07
 
 Patch release replacing the flat F9 Settings list in `qqq ui` with a dedicated split-pane Settings dialog organized into five clear categories, inline toggles and cyclers, cross-category search, and a `:settings [category]` command. Packages: `@qrun-io/qqq-cli` 1.2.2 (with unchanged `@qrun-io/qqq-core` 1.1.3, `@qrun-io/qqq-ui-api-client` 1.8.1 and `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.
