@@ -6,6 +6,7 @@
 import createClient, { type Client, type Middleware } from 'openapi-fetch'
 import type { paths } from './schema.js'
 import { UiApiError } from './errors.js'
+import { withCsrfHeader } from './csrf.js'
 
 /** The typed client: `client.GET('/qqq/v1/metaData')`, `client.POST('/qqq/v1/table/{tableName}/query', ...)`. */
 export type UiApiClient = Client<paths>
@@ -53,7 +54,8 @@ export function createUiApiClient(options: UiApiClientOptions): UiApiClient {
         const token = await options.token?.()
         if (token) attempt.headers.set('Authorization', `Bearer ${token}`)
       }
-      return baseFetch(attempt)
+      // a cookie-bearing mutation (this session, or a Cookie from options.headers) proves it is not cross-site
+      return baseFetch(withCsrfHeader(attempt))
     }
     let response = await send()
     if (response.status === 401 && options.onUnauthorized && await options.onUnauthorized()) {

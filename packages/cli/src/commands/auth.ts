@@ -4,13 +4,13 @@
  */
 
 import type { Command } from 'commander'
-import { UiApiError, createSession, decodeJwtClaims, deviceSignIn, endSessionUrl, getAuthenticationMetaData, revokeToken, serverSupportsTerminalLogin, terminalSignIn } from '@qrun-io/qqq-ui-api-client'
+import { UiApiError, createSession, decodeJwtClaims, deviceSignIn, endSessionUrl, getAuthenticationMetaData, redactUrl, redactedErrorText, revokeToken, serverSupportsTerminalLogin, terminalSignIn } from '@qrun-io/qqq-ui-api-client'
 import { browserSignIn, openInBrowser } from '../browser-login.js'
 import type { Context } from '../context.js'
-import { UsageError } from '../context.js'
+import { EXIT, UsageError } from '../context.js'
 import { ask, askHidden } from '../prompt.js'
-import { PasswordRefusedError, PasswordSignInError, passwordSession, signInWithPasswordCookie, type StoredLogin } from '@qrun-io/qqq-core'
-import { CLIENT_CHANNEL, currentToken, getLogin, nativeConfig, removeLogin, saveLogin, secretStoreKind } from '../session.js'
+import { PasswordRefusedError, PasswordSignInError, describeLocalFailure, endStoredSession, passwordSession, signInWithPasswordCookie, type RemoteLogoutResult, type StoredLogin } from '@qrun-io/qqq-core'
+import { CLIENT_CHANNEL, credentialSource, currentToken, getLogin, nativeConfig, removeLogin, saveLogin, secretStoreKind } from '../session.js'
 import { positiveInt, type Json } from './shared.js'
 
 export function registerAuth(program: Command, ctx: () => Context): void {
@@ -148,44 +148,116 @@ export function registerAuth(program: Command, ctx: () => Context): void {
     })
 
   program.command('logout')
-    .description("Forget this server's sign-in (and end a server session). --provider-logout also revokes the refresh token at the provider and ends the provider session.")
+    .description("Forget this server's sign-in and end its server session. The server session is ended with the stored session itself (never QQQ_TOKEN); the local sign-in is removed from the keyring and any fallback secrets file, and checked. Exit 0 when both are done, 7 when the local sign-in was removed but the server session could not be ended, 1 when the local sign-in could not be removed. QQQ_TOKEN is an environment override that logout cannot remove. -O json prints both outcomes. --provider-logout also revokes the refresh token at the provider and ends the provider session.")
     .option('--provider-logout', 'OAuth2 sign-ins: revoke the refresh token (RFC 7009) and open the provider end-session URL')
     .option('--no-open', 'with --provider-logout, print the end-session URL instead of opening the browser')
     .action(async (options: { providerLogout?: boolean; open: boolean }) => {
       const c = ctx()
       const t = c.target
       const origin = t.server
+      const structured = c.options.output === 'json' || c.options.output === 'yaml' || Boolean(c.options.json)
+      const envOverride = credentialSource() === 'env'
       // an unreadable stored sign-in is still removed (that is how it gets replaced)
       const login = await getLogin(t).catch(() => undefined)
+      // remote: exactly the stored server session (its own cookie), never QQQ_TOKEN or another credential
+      let remote: RemoteLogoutResult = { outcome: 'skipped' }
+      if (login?.kind === 'session') {
+        remote = await endStoredSession(origin, login, CLIENT_CHANNEL)
+        if (remote.outcome === 'already-expired') c.note('The server session had already expired.')
+        else if (remote.outcome === 'failed') c.note(`warning: server logout failed (${remote.error ?? 'unknown error'}); local credentials will still be removed.`)
+      }
+      const provider: { outcome: 'not-requested' | 'opened' | 'printed' | 'none' | 'skipped' | 'failed'; revoked?: boolean; endSessionUrl?: string; error?: string } = { outcome: 'not-requested' }
+      const showEndSession = (url: string | undefined) => {
+        if (!url) {
+          provider.outcome = 'none'
+          c.note('The provider publishes no end_session_endpoint; sign out there yourself to end its session.')
+          return
+        }
+        // printed and recorded redacted; never an id_token_hint (none is added) nor any other token
+        provider.endSessionUrl = redactUrl(url)
+        provider.outcome = options.open ? 'opened' : 'printed'
+        c.note(`End the provider session${options.open ? ' (opening your browser)' : ''}:\n\n  ${provider.endSessionUrl}\n`)
+        if (options.open) openInBrowser(url)
+      }
       if (options.providerLogout && login && login.kind !== 'session') {
         try {
           const revoked = login.tokens.refreshToken ? await revokeToken(login.config, login.tokens.refreshToken) : false
+          provider.revoked = revoked
           c.note(revoked ? 'Revoked the refresh token at the provider.' : 'The provider has no revocation endpoint (or there was no refresh token).')
         } catch (error) {
-          c.note(`Revoking at the provider failed: ${error instanceof Error ? error.message : String(error)}`)
+          provider.revoked = false
+          c.note(`Revoking at the provider failed: ${redactedErrorText(error)}`)
         }
         try {
-          const url = await endSessionUrl(login.config, { idToken: login.tokens.idToken })
-          if (url) {
-            c.note(`End the provider session${options.open ? ' (opening your browser)' : ''}:\n\n  ${url}\n`)
-            if (options.open) openInBrowser(url)
-          } else {
-            c.note('The provider publishes no end_session_endpoint; sign out there yourself to end its session.')
-          }
+          // client_id only: an id_token_hint would put the ID token in the printed URL and the browser opener
+          showEndSession(await endSessionUrl(login.config))
         } catch (error) {
-          c.note(`Could not read the provider end-session URL: ${error instanceof Error ? error.message : String(error)}`)
+          provider.outcome = 'failed'
+          provider.error = redactedErrorText(error)
+          c.note(`Could not read the provider end-session URL: ${provider.error}`)
         }
       } else if (options.providerLogout && login?.kind === 'session') {
-        c.note('This sign-in is a server session, not an OAuth2 sign-in; there is no provider session to end.')
-      }
-      if (login?.kind === 'session') {
-        try {
-          await c.call('logout', {})
-        } catch {
-          // the session may already be gone
+        const authType = String(login.authType ?? '').toUpperCase()
+        if (authType !== 'OAUTH2' && authType !== 'AUTH_0') {
+          provider.outcome = 'none'
+          c.note(`This sign-in (${authType.toLowerCase() || 'session'}) has no external provider session to end.`)
+        } else if (remote.outcome === 'failed') {
+          // the provider session is ended only after the server session is: a browser sign-out must not hide a live server session
+          provider.outcome = 'skipped'
+          c.note('Not ending the provider session: the server session could not be ended (see the warning above).')
+        } else {
+          try {
+            let url = remote.response?.endSessionUrl
+            if (!url) {
+              const auth = await getAuthenticationMetaData(origin)
+              const values = (auth.values ?? {}) as Record<string, unknown>
+              if (authType === 'AUTH_0') {
+                const baseUrl = typeof values.baseUrl === 'string' ? values.baseUrl.replace(/\/+$/, '') : ''
+                const clientId = typeof values.nativeClientId === 'string' ? values.nativeClientId : typeof values.clientId === 'string' ? values.clientId : ''
+                if (baseUrl && clientId) url = `${baseUrl}/v2/logout?client_id=${encodeURIComponent(clientId)}`
+              } else {
+                const nativeSession = (values.nativeSessionLogin ?? {}) as Record<string, unknown>
+                const issuer = [nativeSession.issuer, values.issuer, values.baseUrl].find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                const clientId = [values.clientId, values.nativeClientId].find((v): v is string => typeof v === 'string' && v.trim().length > 0) ?? ''
+                if (issuer) url = await endSessionUrl({ issuer, clientId, scope: '' })
+              }
+            }
+            showEndSession(url)
+          } catch (error) {
+            provider.outcome = 'failed'
+            provider.error = redactedErrorText(error)
+            c.note(`Could not read the provider end-session URL: ${provider.error}`)
+          }
         }
       }
-      c.note((await removeLogin(t)) ? `Signed out of ${origin} (profile "${t.name}").` : `Not signed in to ${origin}.`)
+      // local: every store, checked; a failure is reported and is never "signed out"
+      const local = await removeLogin(t)
+      if (local.outcome === 'failed') {
+        c.note(`Error: the stored sign-in for ${origin} (profile "${t.name}") could not be removed: ${describeLocalFailure(local)}. It is still on this device; fix the keyring and run \`qqq logout\` again.`)
+      } else if (local.outcome === 'absent') {
+        c.note(`Not signed in to ${origin}.`)
+      } else if (remote.outcome === 'failed') {
+        c.note(`Removed local sign-in for ${origin} (profile "${t.name}"), but server session invalidation failed (see warning above); the server session may still be valid until it expires.`)
+      } else {
+        c.note(`Signed out of ${origin} (profile "${t.name}").`)
+      }
+      if (envOverride) c.note('Note: QQQ_TOKEN is set; that environment override stays active for every command until you unset it (logout neither revokes nor removes it).')
+      const exitCode = local.outcome === 'failed' ? EXIT.error : remote.outcome === 'failed' ? EXIT.partial : EXIT.ok
+      if (structured) {
+        c.print({
+          data: {
+            server: origin,
+            profile: t.name,
+            credentialSource: envOverride ? 'env' : 'stored',
+            envOverrideActive: envOverride,
+            local,
+            remote: { outcome: remote.outcome, ...(remote.status !== undefined ? { status: remote.status } : {}), ...(remote.error ? { error: remote.error } : {}), ...(remote.response?.status ? { serverStatus: remote.response.status } : {}) },
+            provider,
+            exitCode,
+          },
+        })
+      }
+      if (exitCode !== EXIT.ok) process.exitCode = exitCode
     })
 
   program.command('whoami')

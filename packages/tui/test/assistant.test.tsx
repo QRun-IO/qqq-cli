@@ -6,9 +6,10 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test'
 import { testRender } from '@opentui/react/test-utils'
 import { App } from '../src/app'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chatLines, chatLinks, contextLabel, plainText, wrap } from '../src/assistant/model'
+import { chatDocument, chatLines, chatLinks, contextLabel, plainText, wrap } from '../src/assistant/model'
 import { fkeyAt } from '../src/mouse/hit'
 import { boot, parseArgs } from '../src/boot'
 import { linkFilter } from '../src/links'
@@ -29,25 +30,102 @@ const TURN = sse([
   { type: 'message.end', messageId: 2, status: 'COMPLETE' },
 ])
 
-interface AssistantFake { installed: boolean; config: J; turns: J[]; conversations: J[]; stream?: string }
+interface AssistantFake {
+  installed: boolean
+  config: J
+  turns: J[]
+  conversations: J[]
+  stream?: string | (() => Response)
+  conversationList?: J[]
+  archivedList?: J[]
+  conversationDetail?: Record<number, J>
+  actions?: Record<number, J>
+  confirmedActions?: number[]
+  rejectedActions?: number[]
+  cancelledTurns?: number[]
+  feedbacks?: Array<{ id: number; body: J }>
+  patches?: Array<{ id: number; body: J }>
+  deletedConversations?: number[]
+  access?: J
+  uploads?: number
+}
 
 function assistantFetch(log: FakeLog, state: AssistantFake): typeof fetch {
   const base = fakeFetch(log)
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input as RequestInfo, init)
-    const path = new URL(request.url).pathname.replace('/qqq/v1', '')
+    const url = new URL(request.url)
+    const path = url.pathname.replace('/qqq/v1', '')
     if (path === '/version') return json({ apiVersion: '1.9.0', features: ['metaData', 'tables', 'processes'], extensions: state.installed ? [{ name: 'assistant', version: '1.7.0', pathPrefix: '/assistant' }] : [] })
+    if (path === '/uploads' && request.method === 'POST') {
+      state.uploads = (state.uploads ?? 0) + 1
+      return json({ ref: `up-${state.uploads}`, fileName: 'sample.csv', sizeBytes: 12, contentType: 'text/csv' })
+    }
     if (!path.startsWith('/assistant')) return base(input, init)
-    const body = request.method === 'POST' ? await request.json().catch(() => undefined) as J | undefined : undefined
+    const body = ['POST', 'PATCH'].includes(request.method) ? await request.json().catch(() => undefined) as J | undefined : undefined
     log.requests.push({ method: request.method, path, body })
     if (path === '/assistant/config') return json(state.config)
-    if (path === '/assistant/conversations') {
+    if (path === '/assistant/conversations' && request.method === 'GET') {
+      const status = url.searchParams.get('status')
+      return json(status === 'ARCHIVED' ? (state.archivedList ?? []) : (state.conversationList ?? []))
+    }
+    if (path === '/assistant/conversations' && request.method === 'POST') {
       state.conversations.push(body ?? {})
-      return json({ id: 7, title: null, status: 'ACTIVE' })
+      return json({ id: 7, title: null, status: 'ACTIVE', pinned: false, lastMessageAt: null, unreadCount: 0, createDate: '2026-12-01' })
+    }
+    const convMatch = /^\/assistant\/conversations\/(\d+)$/.exec(path)
+    if (convMatch) {
+      const id = Number(convMatch[1])
+      if (request.method === 'GET') {
+        return json(state.conversationDetail?.[id] ?? { conversation: { id, title: `Chat #${id}`, status: 'ACTIVE', pinned: false, lastMessageAt: null, unreadCount: 0, createDate: '2026-12-01' }, messages: [] })
+      }
+      if (request.method === 'PATCH') {
+        ;(state.patches ??= []).push({ id, body: body ?? {} })
+        const existing = (state.conversationList ?? []).find((c) => c.id === id) ?? { id, title: null, status: 'ACTIVE', pinned: false, lastMessageAt: null, unreadCount: 0, createDate: '2026-12-01' }
+        return json({ ...existing, ...(body ?? {}) })
+      }
+      if (request.method === 'DELETE') {
+        ;(state.deletedConversations ??= []).push(id)
+        return new Response(null, { status: 204 })
+      }
     }
     if (/^\/assistant\/conversations\/\d+\/turns$/.test(path)) {
       state.turns.push(body ?? {})
+      if (typeof state.stream === 'function') return state.stream()
       return new Response(state.stream ?? TURN, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const actionMatch = /^\/assistant\/actions\/(\d+)(?:\/(confirm|reject))?$/.exec(path)
+    if (actionMatch) {
+      const id = Number(actionMatch[1])
+      const op = actionMatch[2]
+      const current = state.actions?.[id] ?? { id, status: 'PENDING', toolName: 'create_record', tableName: 'person', summary: 'Create Person' }
+      if (!op && request.method === 'GET') return json(current)
+      if (op === 'confirm') {
+        ;(state.confirmedActions ??= []).push(id)
+        const next = { ...current, status: 'EXECUTED', resultSummary: 'Created Person #9', href: '/app/person/9' }
+        if (state.actions) state.actions[id] = next
+        return json(next)
+      }
+      if (op === 'reject') {
+        ;(state.rejectedActions ??= []).push(id)
+        const next = { ...current, status: 'REJECTED', resultSummary: 'Cancelled by the user; nothing changed.' }
+        if (state.actions) state.actions[id] = next
+        return json(next)
+      }
+    }
+    const cancelMatch = /^\/assistant\/turns\/(\d+)\/cancel$/.exec(path)
+    if (cancelMatch) {
+      ;(state.cancelledTurns ??= []).push(Number(cancelMatch[1]))
+      return json({ status: 'CANCELLING' })
+    }
+    if (path === '/assistant/turns/active') return json({ turns: [] })
+    const fbMatch = /^\/assistant\/messages\/(\d+)\/feedback$/.exec(path)
+    if (fbMatch) {
+      ;(state.feedbacks ??= []).push({ id: Number(fbMatch[1]), body: body ?? {} })
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/assistant/access') {
+      return json(state.access ?? { tables: [{ table: 'person', label: 'Person', dataAccess: 'READ_WRITE', dataAccessSource: 'policy', ui: { visible: true, read: true, insert: true, edit: true, delete: false }, operations: [{ tool: 'create_record', operation: 'insertRecord', allowed: true, reason: 'allowed by policy' }] }] })
     }
     return json({ code: 'NOT_FOUND', message: path }, 404)
   }) as typeof fetch
@@ -311,4 +389,235 @@ test('a markdown answer in the panel: a table and links as label ↗, Tab to a l
   await key('TAB')
   await key('u')
   expect(await waitFor(h, (x) => x.includes('/app/person/2') && x.includes('Link address'))).toBeTruthy()
+})
+
+test('pending_action confirmation card: renders proposed write, Tab + Enter confirms and cancels', async () => {
+  const PROPOSAL_STREAM = sse([
+    { type: 'message.start', turnId: 11, conversationId: 7, userMessageId: 1, messageId: 2 },
+    {
+      type: 'tool.result', messageId: 2, toolCallId: 'p1', name: 'create_record', outcome: 'OK', summary: 'Waiting for confirmation',
+      render: {
+        type: 'pending_action', actionId: 50, toolName: 'create_record', tableName: 'person', tableLabel: 'Person',
+        summary: 'Create Person Acme',
+        changes: [{ field: 'firstName', label: 'First Name', value: 'Acme' }, { field: 'lastName', label: 'Last Name', value: 'Corp' }],
+      },
+    },
+    { type: 'text.delta', messageId: 2, text: 'I drafted the person. Please confirm in the panel.' },
+    { type: 'message.end', messageId: 2, status: 'COMPLETE' },
+  ])
+  const state: AssistantFake = {
+    ...fresh(),
+    config: { ...ENABLED, features: { writes: true, pendingActions: true, writeMode: true } },
+    stream: PROPOSAL_STREAM,
+    actions: { 50: { id: 50, status: 'PENDING', toolName: 'create_record', tableName: 'person', summary: 'Create Person Acme' } },
+  }
+  h = await start(state, 120, 36)
+  await command(h, 'ask create Acme')
+  let f = await waitFor(h, (x) => x.includes('Proposed: Create Person Acme') && x.includes('[ Create ]') && x.includes('[ Cancel ]'))
+  expect(f).toContain('Waiting for your confirmation')
+  expect(f).toContain('First Name: Acme')
+  expect(fits(f, 120)).toBe(true)
+  // Tab to [ Create ], Enter confirms
+  await key('TAB')
+  await key('RETURN')
+  f = await waitFor(h, (x) => x.includes('Created') && x.includes('Open Person'))
+  expect(state.confirmedActions).toEqual([50])
+  expect(f).toContain('Created Person #9')
+
+  // Reject path on a second proposal
+  state.actions![51] = { id: 51, status: 'PENDING', toolName: 'delete_record', tableName: 'person', summary: 'Delete Person #1' }
+  state.stream = sse([
+    { type: 'message.start', turnId: 12, conversationId: 7, userMessageId: 3, messageId: 4 },
+    {
+      type: 'tool.result', messageId: 4, toolCallId: 'p2', name: 'delete_record', outcome: 'OK', summary: 'Waiting',
+      render: { type: 'pending_action', actionId: 51, toolName: 'delete_record', tableName: 'person', tableLabel: 'Person', recordId: '1', summary: 'Delete Person #1', changes: [] },
+    },
+    { type: 'text.delta', messageId: 4, text: 'Ready to delete.' },
+    { type: 'message.end', messageId: 4, status: 'COMPLETE' },
+  ])
+  h.store.assistant!.clear()
+  await command(h, 'ask delete 1')
+  await waitFor(h, (x) => x.includes('[ Delete ]') && x.includes('[ Cancel ]'))
+  // Tab 1 -> [ Delete ], Tab 2 -> [ Cancel ]
+  await key('TAB')
+  await key('TAB')
+  await key('RETURN')
+  f = await waitFor(h, (x) => x.includes('Cancelled, nothing changed'))
+  expect(state.rejectedActions).toEqual([51])
+})
+
+test('write mode toggle (F4), conversations overlay (F3), and explain access overlay (F8)', async () => {
+  const state: AssistantFake = {
+    ...fresh(),
+    config: { ...ENABLED, features: { writeMode: true, attachments: true } },
+    conversationList: [
+      { id: 7, title: 'Active chat', status: 'ACTIVE', pinned: true, lastMessageAt: null, unreadCount: 2, createDate: '2026-12-01', writeMode: true },
+    ],
+    archivedList: [
+      { id: 9, title: 'Old archived', status: 'ARCHIVED', pinned: false, lastMessageAt: null, unreadCount: 0, createDate: '2026-11-01', writeMode: false },
+    ],
+    conversationDetail: {
+      7: {
+        conversation: { id: 7, title: 'Active chat', status: 'ACTIVE', pinned: true, lastMessageAt: null, unreadCount: 2, createDate: '2026-12-01', writeMode: true },
+        messages: [
+          { id: 100, role: 'USER', status: 'COMPLETE', turnId: null, createDate: '2026-12-01', parts: [{ type: 'text', text: 'Loaded question' }] },
+          { id: 101, role: 'ASSISTANT', status: 'COMPLETE', turnId: 5, createDate: '2026-12-01', parts: [{ type: 'text', text: 'Loaded answer' }] },
+        ],
+      },
+    },
+  }
+  h = await start(state, 120, 36)
+  await key('F12')
+  let f = await waitFor(h, (x) => x.includes('[Read-only]'))
+  // F4 toggles Write mode before conversation exists
+  await key('F4')
+  f = await waitFor(h, (x) => x.includes('[Write]'))
+  expect(f).toContain('[Write]')
+  // F3 opens Conversations overlay, shows active list, Tab switches to archived, Tab back, Enter opens #7
+  await key('F3')
+  f = await waitFor(h, (x) => x.includes('Active chat') && x.includes('2 unread'))
+  await key('TAB')
+  f = await waitFor(h, (x) => x.includes('Old archived'))
+  await key('TAB')
+  await waitFor(h, (x) => x.includes('Active chat'))
+  await key('RETURN')
+  f = await waitFor(h, (x) => x.includes('Loaded question') && x.includes('Loaded answer'))
+  // Opening unread conversation marks it read
+  expect(state.patches?.some((p) => p.id === 7 && p.body.read === true)).toBe(true)
+  // F4 on loaded conversation patches writeMode: false
+  await key('F4')
+  await waitFor(h, (x) => x.includes('[Read-only]'))
+  expect(state.patches?.some((p) => p.id === 7 && p.body.writeMode === false)).toBe(true)
+  // F8 opens Explain Access overlay
+  await key('F8')
+  f = await waitFor(h, (x) => x.includes('Assistant access') && x.includes('READ_WRITE') && x.includes('create_record'))
+  expect(fits(f, 120)).toBe(true)
+  await key('ESCAPE')
+})
+
+test('server-side cancel (Ctrl+X), starter prompt activation, feedback (+1), tools drawer, and attachments', async () => {
+  let closeStream: (() => void) | undefined
+  const state: AssistantFake = {
+    ...fresh(),
+    config: { ...ENABLED, features: { attachments: true } },
+    stream: () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(sse([{ type: 'message.start', turnId: 88, conversationId: 7, userMessageId: 1, messageId: 2 }])))
+        closeStream = () => {
+          controller.enqueue(new TextEncoder().encode('event: message.end\nid: 2\ndata: {"seq":2,"type":"message.end","messageId":2,"status":"CANCELLED"}\n\n'))
+          controller.close()
+        }
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  }
+  h = await start(state, 120, 36)
+  await key('F12')
+  await waitFor(h, (x) => x.includes('▸ How many people are there?'))
+  // Tab to starter prompt + Enter asks it
+  await key('TAB')
+  await key('RETURN')
+  await waitFor(h, (x) => x.includes('You: How many people are there?'))
+  // Ctrl+X calls server cancel
+  await key('x', { ctrl: true })
+  await waitFor(h, () => (state.cancelledTurns ?? []).includes(88))
+  closeStream?.()
+  await waitFor(h, (x) => x.includes('stopped'))
+
+  // Attach a file and send a normal turn; verify pageContext.attachments, tools toggle, and +1 feedback
+  const tmpFile = join(tmpdir(), `qqq-tui-attach-${Date.now()}.csv`)
+  writeFileSync(tmpFile, 'a,b\n1,2\n')
+  await h.store.assistant!.attachFilePath(tmpFile)
+  expect(h.store.assistant!.attachments.length).toBe(1)
+  state.stream = TURN
+  h.store.assistant!.ask('read this file')
+  let f = await waitFor(h, (x) => x.includes('There are 3 people.') && x.includes('[ Tools (1) ▸ ]') && x.includes('[ +1 ]'))
+  expect((state.turns[state.turns.length - 1]!.pageContext as J).attachments).toEqual([{ uploadRef: 'up-1', fileName: 'sample.csv' }])
+  // Activate tools toggle and +1 feedback via targets
+  const targets = h.store.assistant!.targets()
+  const toolsIdx = targets.findIndex((t) => t.kind === 'tools-toggle')
+  expect(toolsIdx).toBeGreaterThanOrEqual(0)
+  h.store.assistant!.activateTarget(toolsIdx)
+  f = await waitFor(h, (x) => x.includes('count_records · Done'))
+  const upIdx = h.store.assistant!.targets().findIndex((t) => t.kind === 'feedback' && t.rating === 1)
+  expect(upIdx).toBeGreaterThanOrEqual(0)
+  h.store.assistant!.activateTarget(upIdx)
+  await waitFor(h, (x) => x.includes('Helpful'))
+  expect(state.feedbacks).toEqual([{ id: 2, body: { rating: 1 } }])
+})
+
+test('chatDocument renders set pending actions, history, widget, records table, presentation chart/actions and retry', () => {
+  const doc = chatDocument([{
+    question: 'show all',
+    startedAt: 0,
+    error: 'boom',
+    answer: {
+      conversationId: 1,
+      messageId: 9,
+      status: 'ERROR',
+      text: 'Summary',
+      notices: [],
+      numbers: [],
+      links: [],
+      tools: [{ name: 'query_records', summary: 'Queried', outcome: 'OK' }],
+      renders: [
+        {
+          type: 'pending_action', actionId: 7, toolName: 'update_record', actionKind: 'process_run', processName: 'person.bulkDelete',
+          tableName: 'person', tableLabel: 'Person', summary: 'Bulk delete 6 people', changes: [], recordCount: 6,
+          records: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, label: `Person ${i + 1}`, href: `/app/person/${i + 1}` })),
+        },
+        {
+          type: 'history', tableName: 'person', recordId: 2,
+          entries: [{ timestamp: '2026-12-01', user: 'alice', message: 'Edited', details: [{ field: 'firstName', oldValue: 'A', newValue: 'B', truncated: false }] }],
+        },
+        {
+          type: 'widget', widgetName: 'stats', label: 'Total', widgetType: 'statistics', data: { type: 'statistics', label: 'Total', value: 12 },
+        },
+      ],
+      presentations: [{
+        type: 'presentation', summary: 'Chart', markdown: '',
+        blocks: [
+          { kind: 'chart', chartType: 'bar', title: 'By status', points: [{ label: 'Open', value: 8, display: '8' }] },
+          { kind: 'actions', items: [{ label: 'Show open', prompt: 'list open items' }] },
+        ],
+      }],
+    },
+  }], 60)
+  const text = doc.lines.map((l) => l.text).join('\n')
+  expect(text).toContain('6 Person records · showing 5')
+  expect(text).toContain('[ See all 6 ]')
+  expect(text).toContain('[ Delete 6 ]')
+  expect(text).toContain('History · person #2')
+  expect(text).toContain('firstName: A → B')
+  expect(text).toContain('By status')
+  expect(text).toContain('[ ▸ Show open ]')
+  expect(text).toContain('[ Retry ]')
+  expect(doc.lines.every((l) => [...l.text].length <= 60)).toBe(true)
+  expect(contextLabel({ tableName: 'person', selectedIds: ['1', '2'] }, 'Person')).toBe('Person (2 selected)')
+})
+
+test('selectedIds from TableScreen travel in pageContext and ui.navigate opens target beside the panel', async () => {
+  const state: AssistantFake = {
+    ...fresh(),
+    stream: sse([
+      { type: 'message.start', turnId: 15, conversationId: 7, userMessageId: 1, messageId: 2 },
+      { type: 'ui.navigate', messageId: 2, href: '/app/person/2' },
+      { type: 'text.delta', messageId: 2, text: 'Opened Blair.' },
+      { type: 'message.end', messageId: 2, status: 'COMPLETE' },
+    ]),
+  }
+  h = await start(state, 120, 36)
+  await command(h, 'open person')
+  await waitFor(h, () => h!.store.screen?.kind === 'table')
+  const table = h.store.screen as unknown as { selection: Set<string> }
+  table.selection.add('1')
+  table.selection.add('2')
+  await key('F12')
+  let f = await waitFor(h, (x) => x.includes('on: Person (2 selected)'))
+  expect(f).toContain('on: Person (2 selected)')
+  await type('open blair')
+  await key('RETURN')
+  await waitFor(h, () => (h!.store.screen as unknown as { kind?: string; primaryKey?: string })?.kind === 'record' && (h!.store.screen as unknown as { primaryKey?: string })?.primaryKey === '2')
+  expect((state.turns[0]!.pageContext as J).selectedIds).toEqual(['1', '2'])
+  // panel stays open in side mode after ui.navigate
+  expect(h.store.assistantOpen).toBe(true)
 })

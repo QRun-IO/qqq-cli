@@ -15,7 +15,7 @@
  * QQQ_TOKEN overrides everything with a bearer token.
  */
 
-import { createSession, isExpiring, keepIdToken, refreshTokens, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
+import { createSession, isExpiring, keepIdToken, refreshTokens, withCsrfHeader, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
 import { upsertProfile, type ResolvedProfile } from './profiles.js'
 import type { SecretStore } from './keyring.js'
 
@@ -82,6 +82,10 @@ export async function writeLogin(store: SecretStore, target: Pick<ResolvedProfil
   await store.set(loginAccount(target), JSON.stringify(login))
 }
 
+/**
+ * Removes the profile's sign-in from the store; true when one was removed, false when there was
+ * none. Throws when the store failed (see `removeStoredLogin` for every store and the outcome).
+ */
 export async function deleteLogin(store: SecretStore, target: Pick<ResolvedProfile, 'name' | 'server'>): Promise<boolean> {
   return store.delete(loginAccount(target))
 }
@@ -173,7 +177,8 @@ export function loginFetch(options: LoginFetchOptions): typeof fetch {
     const credential = await currentCredential(options, force)
     if (credential.cookie) appendCookie(request.headers, credential.cookie)
     else if (credential.bearer) request.headers.set('Authorization', `Bearer ${credential.bearer}`)
-    return base(request)
+    // a cookie-bearing mutation (sessionUUID or sessionId) carries X-QQQ-CSRF on every attempt
+    return base(withCsrfHeader(request))
   }
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const retryable = init?.body !== undefined ? typeof init.body === 'string' : !(input instanceof Request && input.body !== null)

@@ -9,22 +9,55 @@
  * DPAPI via PowerShell, and a 0600 file for headless hosts or when QQQ_KEYRING=file.
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { configDir, writeFileAtomic } from './profiles.js'
-
-const run = promisify(execFile)
 
 export interface SecretStore {
   readonly kind: string
   get(account: string): Promise<string | undefined>
   set(account: string, secret: string): Promise<void>
+  /**
+   * Removes the account's secret and checks it is gone: true when it was there and is now
+   * removed, false when there was none. Throws {@link SecretStoreError} when the store failed or
+   * the secret is still there, so a failed removal never reads as "absent".
+   */
   delete(account: string): Promise<boolean>
 }
 
 const SERVICE = 'qqq'
+
+/** A secret store that failed (its tool refused, or a removal did not take). Messages never carry secrets. */
+export class SecretStoreError extends Error {}
+
+/** What a command run by a store returned; `code` is -1 when the command could not start. */
+export interface CommandResult { code: number; stdout: string; stderr: string }
+
+/**
+ * Runs a store's command line tool. Secrets go only through `input` (stdin), never `args`, so they
+ * do not show in the process list. Never rejects: a failed start is `code: -1`.
+ */
+export type CommandRunner = (command: string, args: string[], options?: { input?: string; timeoutMillis?: number }) => Promise<CommandResult>
+
+/** The real {@link CommandRunner} (child_process.spawn, stdin piped). */
+export const defaultCommandRunner: CommandRunner = (command, args, options = {}) => new Promise<CommandResult>((resolve) => {
+  let stdout = ''
+  let stderr = ''
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, timeout: options.timeoutMillis ?? 15000 })
+  } catch {
+    resolve({ code: -1, stdout, stderr })
+    return
+  }
+  child.stdout?.on('data', (d: Buffer) => { stdout += d.toString('utf8') })
+  child.stderr?.on('data', (d: Buffer) => { stderr += d.toString('utf8') })
+  child.on('error', () => resolve({ code: -1, stdout, stderr }))
+  child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }))
+  child.stdin?.on('error', () => undefined)
+  child.stdin?.end(options.input ?? '', 'utf8')
+})
 
 /** A secrets file that is not valid JSON: refused, so saving one sign-in never wipes the others. */
 export class SecretFileError extends Error {}
@@ -40,54 +73,74 @@ function readSecretsFile(file: string): Record<string, string> {
   throw new SecretFileError(`${file} is not a valid secrets file; fix or remove it (sign in again afterwards)`)
 }
 
-/** macOS Keychain. */
+/** macOS `security`: the item could not be found (errSecItemNotFound). */
+export const KEYCHAIN_NOT_FOUND = 44
+
+/**
+ * One argument of a `security -i` command line: refused when it holds a control character (a
+ * line delimiter \r, \n or \0 would start another command), a quote or a backslash; otherwise
+ * double-quoted. Only names (service, account, label) go through it; secret data goes as hex (-X).
+ */
+export function keychainCommandArg(value: string): string {
+  if (value === '' || /[\u0000-\u001f\u007f"'\\]/.test(value)) throw new SecretStoreError('The keyring account name contains characters the macOS Keychain command line cannot take (control characters, quotes or backslashes)')
+  return `"${value}"`
+}
+
+/**
+ * macOS Keychain through `security`. A secret never goes on a command line (where `ps` shows it):
+ * storing runs `security -i` and writes `add-generic-password … -X <hex>` to its standard input,
+ * then reads the item back to check it. Errors never include the tool's output.
+ */
 export class KeychainStore implements SecretStore {
   readonly kind = 'macos-keychain'
+  constructor(private readonly runner: CommandRunner = defaultCommandRunner) {}
   async get(account: string): Promise<string | undefined> {
-    try {
-      const { stdout } = await run('security', ['find-generic-password', '-s', SERVICE, '-a', account, '-w'])
-      return stdout.replace(/\n$/, '')
-    } catch {
-      return undefined
-    }
+    const r = await this.runner('security', ['find-generic-password', '-s', SERVICE, '-a', account, '-w'])
+    return r.code === 0 ? r.stdout.replace(/\n$/, '') : undefined
   }
   async set(account: string, secret: string): Promise<void> {
-    await run('security', ['add-generic-password', '-U', '-s', SERVICE, '-a', account, '-l', `qqq: ${account}`, '-w', secret])
+    const hex = Buffer.from(secret, 'utf8').toString('hex')
+    const line = ['add-generic-password', '-U', '-s', keychainCommandArg(SERVICE), '-a', keychainCommandArg(account), '-l', keychainCommandArg(`qqq: ${account}`), '-X', hex].join(' ')
+    const r = await this.runner('security', ['-i'], { input: `${line}\n` })
+    if (r.code !== 0 || r.stderr.trim() !== '') throw new SecretStoreError(`The macOS Keychain did not store the sign-in (security exited ${r.code})`)
+    const stored = await this.get(account)
+    // `find-generic-password -w` prints data that is not plain text as hex
+    if (stored !== secret && stored !== hex) throw new SecretStoreError('The macOS Keychain did not keep the sign-in (reading it back did not match)')
   }
   async delete(account: string): Promise<boolean> {
-    try {
-      await run('security', ['delete-generic-password', '-s', SERVICE, '-a', account])
-      return true
-    } catch {
-      return false
+    let removed = false
+    // one item per call; duplicates (from older versions) are removed too, a few at most
+    for (let i = 0; i < 5; i++) {
+      const r = await this.runner('security', ['delete-generic-password', '-s', SERVICE, '-a', account])
+      if (r.code === KEYCHAIN_NOT_FOUND) return removed
+      if (r.code !== 0) throw new SecretStoreError(`The macOS Keychain did not remove the sign-in (security exited ${r.code})`)
+      removed = true
+      const check = await this.runner('security', ['find-generic-password', '-s', SERVICE, '-a', account])
+      if (check.code === KEYCHAIN_NOT_FOUND) return true
+      if (check.code !== 0) throw new SecretStoreError(`The macOS Keychain could not confirm the sign-in was removed (security exited ${check.code})`)
     }
+    throw new SecretStoreError('The macOS Keychain still holds the sign-in after removing it')
   }
 }
 
-/** Linux Secret Service (GNOME Keyring, KWallet via the portal) through secret-tool. */
+/** Linux Secret Service (GNOME Keyring, KWallet via the portal) through secret-tool; the secret goes on stdin. */
 export class SecretServiceStore implements SecretStore {
   readonly kind = 'secret-service'
+  constructor(private readonly runner: CommandRunner = defaultCommandRunner) {}
   async get(account: string): Promise<string | undefined> {
-    try {
-      const { stdout } = await run('secret-tool', ['lookup', 'service', SERVICE, 'account', account])
-      return stdout === '' ? undefined : stdout
-    } catch {
-      return undefined
-    }
+    const r = await this.runner('secret-tool', ['lookup', 'service', SERVICE, 'account', account])
+    return r.code === 0 && r.stdout !== '' ? r.stdout : undefined
   }
   async set(account: string, secret: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const child = execFile('secret-tool', ['store', '--label', `qqq: ${account}`, 'service', SERVICE, 'account', account], (error) => (error ? reject(error) : resolve()))
-      child.stdin?.end(secret)
-    })
+    const r = await this.runner('secret-tool', ['store', '--label', `qqq: ${account}`, 'service', SERVICE, 'account', account], { input: secret })
+    if (r.code !== 0) throw new SecretStoreError(`The Secret Service did not store the sign-in (secret-tool exited ${r.code})`)
   }
   async delete(account: string): Promise<boolean> {
-    try {
-      await run('secret-tool', ['clear', 'service', SERVICE, 'account', account])
-      return true
-    } catch {
-      return false
-    }
+    const had = (await this.get(account)) !== undefined
+    const r = await this.runner('secret-tool', ['clear', 'service', SERVICE, 'account', account])
+    if (r.code !== 0 && had) throw new SecretStoreError(`The Secret Service did not remove the sign-in (secret-tool exited ${r.code})`)
+    if ((await this.get(account)) !== undefined) throw new SecretStoreError('The Secret Service still holds the sign-in after removing it')
+    return had
   }
 }
 
@@ -103,7 +156,7 @@ export function resolveWindowsPowerShell(env: NodeJS.ProcessEnv = process.env): 
 /** Windows: a file whose values are protected with DPAPI for the current user (PowerShell). */
 export class DpapiFileStore implements SecretStore {
   readonly kind = 'windows-dpapi'
-  constructor(private readonly file = join(configDir(), 'secrets.dpapi.json')) {}
+  constructor(readonly file = join(configDir(), 'secrets.dpapi.json')) {}
   private read(): Record<string, string> {
     return readSecretsFile(this.file)
   }
@@ -153,17 +206,18 @@ export class DpapiFileStore implements SecretStore {
   }
   async delete(account: string): Promise<boolean> {
     const data = this.read()
-    const had = Object.hasOwn(data, account)
+    if (!Object.hasOwn(data, account)) return false
     delete data[account]
     this.write(data)
-    return had
+    if (Object.hasOwn(this.read(), account)) throw new SecretStoreError(`${this.file} still holds the sign-in after removing it`)
+    return true
   }
 }
 
 /** A JSON file, mode 0600: the fallback, and the choice for CI and headless hosts. */
 export class FileStore implements SecretStore {
   readonly kind = 'file'
-  constructor(private readonly file = join(configDir(), 'secrets.json')) {}
+  constructor(readonly file = join(configDir(), 'secrets.json')) {}
   private read(): Record<string, string> {
     return readSecretsFile(this.file)
   }
@@ -181,10 +235,11 @@ export class FileStore implements SecretStore {
   }
   async delete(account: string): Promise<boolean> {
     const data = this.read()
-    const had = Object.hasOwn(data, account)
+    if (!Object.hasOwn(data, account)) return false
     delete data[account]
     this.write(data)
-    return had
+    if (Object.hasOwn(this.read(), account)) throw new SecretStoreError(`${this.file} still holds the sign-in after removing it`)
+    return true
   }
 }
 

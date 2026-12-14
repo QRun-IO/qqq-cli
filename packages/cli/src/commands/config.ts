@@ -6,7 +6,7 @@
 import type { Command } from 'commander'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { AUTH_MODES, PROFILE_NAME, configDir, descriptionOf, editProfile, probeServer, readConfig, readFilePreferences, readTheme, removeProfile, setDefaultProfile, shortNameOf, shortNameProblem, upsertProfile, writeFilePreferences, writeTheme, type AuthMode, type Profile } from '@qrun-io/qqq-core'
+import { AUTH_MODES, PROFILE_NAME, configDir, describeLocalFailure, descriptionOf, editProfile, probeServer, readConfig, readFilePreferences, readTheme, removeProfile, setDefaultProfile, shortNameOf, shortNameProblem, upsertProfile, writeFilePreferences, writeTheme, type AuthMode, type Profile } from '@qrun-io/qqq-core'
 import { UsageError, type Context } from '../context.js'
 import { getLogin, removeLogin, saveLogin, secretStoreKind } from '../session.js'
 
@@ -203,7 +203,9 @@ export function registerProfileCommands(profile: Command, ctx: () => Context): v
     const cfg = readConfig()
     const p = cfg.profiles[name]
     if (!p) throw new UsageError(`No profile "${name}".`)
-    await removeLogin({ name, server: p.server, source: 'option' })
+    const removed = await removeLogin({ name, server: p.server, source: 'option' })
+    // a sign-in that could not be removed keeps the profile, so `qqq logout` / this command can try again
+    if (removed.outcome === 'failed') throw new Error(`The stored sign-in of profile "${name}" could not be removed (${describeLocalFailure(removed)}); the profile was kept.`)
     removeProfile(name)
     c.note(`Removed profile "${name}".`)
   })

@@ -93,7 +93,7 @@ const wideMeta = {
 /** Rows 1-20 are short; rows 21-40 have much longer values (column widths must not move). */
 export const WIDE = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, name: i < 20 ? `n${i + 1}` : `a-much-longer-name-number-${i + 1}-xxxxxxxxxxxx`, note: i < 20 ? 'short' : 'y'.repeat(70) }))
 
-export interface FakeLog { requests: Array<{ method: string; path: string; body?: unknown; auth?: string; cookie?: string }> }
+export interface FakeLog { requests: Array<{ method: string; path: string; body?: unknown; auth?: string; cookie?: string; csrf?: string }> }
 
 /**
  * Sign-in behaviour of the fake: the authentication type, TABLE_BASED users, and `expire` (the
@@ -106,6 +106,12 @@ export interface FakeAuth {
   sessions: Set<string>
   /** values of the authentication metadata (OAUTH2: nativeClientId, baseUrl). */
   values?: Record<string, unknown>
+  /** When true, POST /logout returns HTTP 500 to test backend-logout error reporting. */
+  failLogout?: boolean
+  /** The body POST /logout answers with (default `{}`, the legacy empty answer). */
+  logoutAnswer?: unknown
+  /** An OIDC provider on this fake: discovery with an end_session_endpoint and a revocation endpoint (revoked tokens recorded). */
+  provider?: { revoked: string[] }
   /**
    * Server-Mediated Terminal Login: when set, /version lists `terminalLogin` and the poll answers
    * come from `polls` in order (the last repeats); `starts` and `pollBodies` record what was sent.
@@ -126,8 +132,13 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
       if (type.includes('json')) body = await request.json()
       else if (type.includes('form')) body = Object.fromEntries((await request.formData()).entries())
     }
-    log.requests.push({ method: request.method, path, body, auth: request.headers.get('authorization') ?? undefined, cookie: request.headers.get('cookie') ?? undefined })
+    log.requests.push({ method: request.method, path, body, auth: request.headers.get('authorization') ?? undefined, cookie: request.headers.get('cookie') ?? undefined, csrf: request.headers.get('x-qqq-csrf') ?? undefined })
     if (auth) {
+      if (auth.provider && path === '/.well-known/openid-configuration') return json({ issuer: url.origin, token_endpoint: `${url.origin}/oauth/token`, end_session_endpoint: `${url.origin}/oauth/end-session`, revocation_endpoint: `${url.origin}/oauth/revoke` })
+      if (auth.provider && path === '/oauth/revoke') {
+        auth.provider.revoked.push(String((body as Record<string, unknown> | undefined)?.token ?? ''))
+        return json({})
+      }
       if (path === '/metaData/authentication') return json({ type: auth.type, name: auth.type.toLowerCase(), values: { appName: 'Fake Corp', ...auth.values } })
       if (path === '/manageSession') {
         const basic = request.headers.get('authorization') ?? ''
@@ -163,9 +174,10 @@ export function fakeFetch(log: FakeLog = { requests: [] }, bigMeta?: unknown, au
         return json(answer)
       }
       if (path === '/logout') {
+        if (auth.failLogout) return json({ message: 'Logout backend unavailable' }, 500)
         const uuid = /sessionUUID=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]
         if (uuid) auth.sessions.delete(uuid)
-        return json({})
+        return json(auth.logoutAnswer ?? {})
       }
       if (auth.expire && path.startsWith('/table/')) {
         auth.expire = false

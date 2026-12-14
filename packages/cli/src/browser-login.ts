@@ -29,16 +29,26 @@ export interface BrowserSignInOptions {
   signal?: AbortSignal
 }
 
-/** Opens an http(s) URL with the platform's opener; failures are ignored (the URL is printed anyway). */
-export function openInBrowser(url: string): void {
+/** Token parameters that never go to a browser opener (its argv or QQQ_BROWSER_URL are visible to other processes). */
+const TOKEN_PARAMS = ['id_token_hint', 'id_token', 'access_token', 'refresh_token', 'token']
+
+/** The URL a browser opener gets: http(s) only, without token parameters; undefined when it is not one. */
+export function browserLaunchUrl(url: string): string | undefined {
   let parsed: URL
   try {
     parsed = new URL(url)
   } catch {
-    return
+    return undefined
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
-  const safeUrl = parsed.toString()
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+  for (const name of [...parsed.searchParams.keys()]) if (TOKEN_PARAMS.includes(name.toLowerCase())) parsed.searchParams.delete(name)
+  return parsed.toString()
+}
+
+/** Opens an http(s) URL with the platform's opener; failures are ignored (the URL is printed anyway). */
+export function openInBrowser(url: string): void {
+  const safeUrl = browserLaunchUrl(url)
+  if (!safeUrl) return
   const isWin = process.platform === 'win32'
   const [command, args] = process.platform === 'darwin'
     ? ['open', [safeUrl]]

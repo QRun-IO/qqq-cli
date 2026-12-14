@@ -38,7 +38,11 @@ describe('qqq assistant against a stub', () => {
         ? { enabled: true, model: 'llama3.3:70b-instruct-q4_K_M', shortcut: 'mod+j', limits: { maxTurnSeconds: 900 }, profile: { displayName: 'Assistant', starterPrompts: ['How many customers are there?'] } }
         : { enabled: false, reason: 'NOT_CONFIGURED', message: 'No model provider is configured on this server.', model: 'claude-sonnet-5-5', profile: { starterPrompts: [] } })],
       [/^POST \/assistant\/conversations$/, () => ({ id: 12, title: null, status: 'ACTIVE' })],
+      [/^GET \/assistant\/conversations$/, () => ([{ id: 12, title: 'Customer counts', status: 'ACTIVE', pinned: true, lastMessageAt: null, unreadCount: 1, createDate: '2026-12-01', writeMode: true }])],
       [/^POST \/assistant\/conversations\/\d+\/turns$/, () => new StubResponse(200, TURN, { 'content-type': 'text/event-stream' })],
+      [/^POST \/assistant\/actions\/42\/confirm$/, () => ({ id: 42, status: 'EXECUTED', toolName: 'create_record', tableName: 'customer', summary: 'Create Customer', resultSummary: 'Created Customer #9', href: '/app/customer/9' })],
+      [/^POST \/assistant\/actions\/42\/reject$/, () => ({ id: 42, status: 'REJECTED', toolName: 'create_record', tableName: 'customer', summary: 'Create Customer', resultSummary: 'Cancelled by the user; nothing changed.' })],
+      [/^GET \/assistant\/access$/, () => ({ tables: [{ table: 'customer', label: 'Customer', dataAccess: 'READ_WRITE', dataAccessSource: 'policy', ui: { visible: true, read: true, insert: true, edit: true, delete: false }, operations: [{ tool: 'create_record', operation: 'insertRecord', allowed: true, reason: 'ok' }] }] })],
     ])
   })
   after(async () => {
@@ -117,6 +121,28 @@ describe('qqq assistant against a stub', () => {
     assert.match(links[3]!.open, /--filter-json '\{"criteria":\[\{"fieldName":"status","operator":"NOT_EQUALS","values":\["UP"\]\}\],"booleanOperator":"AND"\}'/)
     assert.equal(linkCommand('/app/person/2'), 'qqq table get person 2')
     assert.equal(linkCommand('https://x'), '')
+  })
+
+  test('confirm, reject, conversations and access subcommands work end to end', async () => {
+    enabled = true
+    const confirmed = await qqq(['-O', 'table', 'assistant', 'confirm', '42'])
+    assert.equal(confirmed.code, 0, confirmed.stderr)
+    assert.match(confirmed.stdout, /EXECUTED/)
+    assert.match(confirmed.stdout, /qqq table get customer 9/)
+
+    const rejected = await qqq(['-O', 'table', 'assistant', 'reject', '42'])
+    assert.equal(rejected.code, 0, rejected.stderr)
+    assert.match(rejected.stdout, /REJECTED/)
+
+    const convs = await qqq(['-O', 'table', 'assistant', 'conversations'])
+    assert.equal(convs.code, 0, convs.stderr)
+    assert.match(convs.stdout, /Customer counts/)
+    assert.match(convs.stdout, /write/)
+
+    const access = await qqq(['-O', 'table', 'assistant', 'access', '--table', 'customer'])
+    assert.equal(access.code, 0, access.stderr)
+    assert.match(access.stdout, /READ_WRITE/)
+    assert.match(access.stdout, /create_record/)
   })
 })
 
