@@ -155,6 +155,19 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
         io.out('\n')
         c.print({ data: answer.numbers, rows: answer.numbers.map((n) => ({ number: n.label, value: n.value })), columns: ['number', 'value'] })
       }
+      if (answer.pendingActions?.length) {
+        io.out('\nPending actions\n')
+        c.print({
+          data: answer.pendingActions,
+          rows: answer.pendingActions.map((p) => ({
+            id: p.actionId,
+            action: p.summary,
+            confirm: `qqq assistant confirm ${p.actionId}`,
+            reject: `qqq assistant reject ${p.actionId}`,
+          })),
+          columns: ['id', 'action', 'confirm', 'reject'],
+        })
+      }
       renderer.extra(answer)
       if (renderer.footnotes.length) {
         io.out('\nLinks\n')
@@ -162,5 +175,71 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
       }
       const seconds = answer.elapsedMs === undefined ? '' : `${(answer.elapsedMs / 1000).toFixed(1)} s, `
       c.note(`(${seconds}conversation ${answer.conversationId}; continue with: qqq assistant ask -c ${answer.conversationId} "...")`)
+    })
+
+  noun.command('confirm <actionId>')
+    .description('Confirm a pending write proposed by the assistant (runs once with your session).')
+    .action(async (rawId: string) => {
+      const c = ctx()
+      const id = positiveInt(rawId, '<actionId>')
+      const action = await (await c.assistant()).confirmAction(id)
+      c.print({
+        data: action,
+        rows: [{ id: action.id, status: action.status, summary: action.resultSummary ?? action.summary, ...(action.href ? { open: linkCommand(action.href) || action.href } : {}) }],
+        columns: ['id', 'status', 'summary', ...(action.href ? ['open'] : [])],
+      })
+    })
+
+  noun.command('reject <actionId>')
+    .description('Cancel a pending write proposed by the assistant; nothing changes.')
+    .action(async (rawId: string) => {
+      const c = ctx()
+      const id = positiveInt(rawId, '<actionId>')
+      const action = await (await c.assistant()).rejectAction(id)
+      c.print({
+        data: action,
+        rows: [{ id: action.id, status: action.status, summary: action.resultSummary ?? action.summary }],
+        columns: ['id', 'status', 'summary'],
+      })
+    })
+
+  noun.command('conversations')
+    .description('List your assistant conversations.')
+    .option('--archived', 'list archived conversations instead of active ones')
+    .action(async (options: { archived?: boolean }) => {
+      const c = ctx()
+      const list = await (await c.assistant()).listConversations(options.archived ? 'ARCHIVED' : 'ACTIVE')
+      c.print({
+        data: list,
+        rows: list.map((conv) => ({
+          id: conv.id,
+          title: conv.title ?? '(untitled)',
+          mode: conv.writeMode ? 'write' : 'read-only',
+          unread: conv.unreadCount,
+          pinned: conv.pinned ? 'yes' : '',
+          running: conv.running ? 'yes' : '',
+        })),
+        columns: ['id', 'title', 'mode', 'unread', 'pinned', 'running'],
+      })
+    })
+
+  noun.command('access')
+    .description('Explain which UI API operations the assistant can call for you, and why.')
+    .option('-t, --table <table>', 'explain access for one table')
+    .option('-p, --prompt <text>', 'explain access for a prompt')
+    .action(async (options: { table?: string; prompt?: string }) => {
+      const c = ctx()
+      const report = await (await c.assistant()).explainAccess({ table: options.table, prompt: options.prompt })
+      c.print({
+        data: report,
+        rows: report.tables.map((t) => ({
+          table: t.label || t.table,
+          access: t.dataAccess,
+          source: t.dataAccessSource,
+          allowed: t.operations.filter((o) => o.allowed).map((o) => o.tool).join(', '),
+          denied: t.operations.filter((o) => !o.allowed).map((o) => o.tool).join(', '),
+        })),
+        columns: ['table', 'access', 'source', 'allowed', 'denied'],
+      })
     })
 }
