@@ -24,11 +24,11 @@ export interface ViewerPorts {
    */
   fullScreen: (content: string, after: string) => Promise<void>
   /** Starts a program detached and reports whether it could be started. */
-  launch: (command: string, args: string[]) => Promise<{ ok: boolean; error?: string }>
+  launch: (command: string, args: string[], windowsFile?: string) => Promise<{ ok: boolean; error?: string }>
 }
 
 /** Starts a program detached with no shell; ok unless it cannot start (not found) or fails at once. */
-export function launchDetached(command: string, args: string[]): Promise<{ ok: boolean; error?: string }> {
+export function launchDetached(command: string, args: string[], windowsFile?: string): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
     let settled = false
     const done = (r: { ok: boolean; error?: string }) => {
@@ -37,7 +37,11 @@ export function launchDetached(command: string, args: string[]): Promise<{ ok: b
       resolve(r)
     }
     try {
-      const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true })
+      const env = windowsFile === undefined ? process.env : {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !['PSMODULEPATH', 'QQQ_VIEW_FILE'].includes(key.toUpperCase()))),
+        QQQ_VIEW_FILE: windowsFile,
+      }
+      const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env, shell: false })
       child.once('error', (e) => done({ ok: false, error: e.message }))
       // an opener that finds nothing to open with (xdg-open without a desktop) exits non-zero at once
       child.once('exit', (code) => done(code ? { ok: false, error: `${command} exited with ${code}` } : { ok: true }))

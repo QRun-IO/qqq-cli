@@ -27,6 +27,7 @@ test('empty, dot, dot-dot and control-character names are refused', () => {
 test('Windows-illegal characters, trailing dots/spaces and reserved device names are sanitised', () => {
   assert.equal(safeFileName('a:b?c*d<e>f|g"h.txt'), 'a_b_c_d_e_f_g_h.txt')
   assert.equal(safeFileName('report.csv.  '), 'report.csv')
+  assert.equal(safeFileName('report' + ' .'.repeat(50000) + 'csv... '), 'report' + ' .'.repeat(50000) + 'csv')
   assert.equal(safeFileName('CON'), '_CON')
   assert.equal(safeFileName('nul.csv'), '_nul.csv')
   assert.equal(safeFileName('COM1.pdf'), '_COM1.pdf')

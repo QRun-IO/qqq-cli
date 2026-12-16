@@ -85,7 +85,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           for lang in javascript python; do
             codeql database create "/tmp/db-$lang" --language="$lang" --build-mode=none
+            # Auto-detection on busy runners has left the evaluator with only 673 MiB of heap.
             codeql database analyze "/tmp/db-$lang" "codeql/$lang-queries:codeql-suites/$lang-security-extended.qls" \
+              --ram=4096 --threads=1 \
               --format=sarifv2.1.0 --output="/tmp/$lang.sarif"
             node scripts/check-codeql.mjs "/tmp/$lang.sarif"
           done

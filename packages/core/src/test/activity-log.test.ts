@@ -15,6 +15,12 @@ function sandbox(): { env: NodeJS.ProcessEnv; dispose(): void } {
   return { env: { QQQ_STATE_DIR: dir }, dispose: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
+test('activity filenames preserve internal dots and remove only trailing dots', () => {
+  const profile = 'dev' + '.'.repeat(50000) + 'east'
+  assert.equal(activityFile(profile + '...'), activityFile(profile))
+  assert.ok(activityFile(profile).endsWith(profile + '.jsonl'))
+})
+
 test('events are appended one JSON line each, per profile, with the local offset', () => {
   const box = sandbox()
   try {

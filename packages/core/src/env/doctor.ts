@@ -13,7 +13,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readConfig, writeConfig } from '../session/profiles.js'
@@ -177,10 +177,16 @@ export function applyLiveFix(finding: Finding, tmux: TmuxRunner = defaultTmux): 
 export function appendTmuxConf(findings: Finding[], file = join(homedir(), '.tmux.conf')): string {
   const lines = findings.map((f) => f.permanent).filter((l): l is string => Boolean(l))
   if (!lines.length) return file
-  const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  const fresh = lines.filter((l) => !existing.includes(l))
-  if (!fresh.length) return file
-  appendFileSync(file, `${existing && !existing.endsWith('\n') ? '\n' : ''}\n${CONF_MARK_BEGIN}\n${fresh.join('\n')}\n${CONF_MARK_END}\n`)
+  const fd = openSync(file, 'a+', 0o600)
+  try {
+    const existing = readFileSync(fd, 'utf8')
+    const fresh = lines.filter((l) => !existing.includes(l))
+    if (fresh.length) {
+      appendFileSync(fd, `${existing && !existing.endsWith('\n') ? '\n' : ''}\n${CONF_MARK_BEGIN}\n${fresh.join('\n')}\n${CONF_MARK_END}\n`)
+    }
+  } finally {
+    closeSync(fd)
+  }
   return file
 }
 

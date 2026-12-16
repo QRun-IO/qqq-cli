@@ -396,7 +396,7 @@ test('ServersOverlay column layout: explicit gutters prevent collisions and full
   // Render on a wide screen and verify no columns collide (Status vs Last used, Name vs Short)
   h = await startTui(140, 44)
   await press(h, () => h!.setup.mockInput.pressKey('o', { ctrl: true }))
-  const f = await waitFor(h, (x) => x.includes('admin.makers4.com') && x.includes('UI API 1.8.0'))
+  const f = await waitFor(h, (x) => x.includes('UI API 1.8.0') && x.includes('  amc'))
   expect(f).toContain('admin.makers4.com  amc')
   expect(f).toContain('admin.kof22.com    akc')
   expect(f).toMatch(/UI API 1\.8\.0\s{2,}(4 days ago|2 days ago)/)

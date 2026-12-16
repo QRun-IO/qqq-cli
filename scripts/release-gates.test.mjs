@@ -6,14 +6,28 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { checkCodeQL } from './check-codeql.mjs'
+import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
 import { draftAssets, manifest } from './release-assets.mjs'
+
+test('replacing a generated file leaves other links to the original untouched', t => {
+   const dir = mkdtempSync(join(tmpdir(), 'qqq-generated-test-'))
+   t.after(() => rmSync(dir, { recursive: true, force: true }))
+   const target = join(dir, 'output')
+   const original = join(dir, 'original')
+   assert.equal(readGeneratedFile(target), undefined)
+   writeGeneratedFile(target, 'first')
+   linkSync(target, original)
+   writeGeneratedFile(target, 'second')
+   assert.equal(readGeneratedFile(target), 'second')
+   assert.equal(readGeneratedFile(original), 'first')
+})
 
 test('the security gate reads scores from both built-in and extension rules', () => {
    for (const extension of [false, true]) {

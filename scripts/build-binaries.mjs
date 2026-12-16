@@ -38,7 +38,8 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
@@ -201,14 +202,12 @@ for (const name of names) {
 // keep the sums of binaries built by an earlier run that this run did not rebuild
 const sums = new Map()
 const sumsFile = join(outDir, 'SHA256SUMS')
-if (existsSync(sumsFile)) {
-  for (const line of readFileSync(sumsFile, 'utf8').split('\n')) {
-    const [hash, file] = line.split(/\s+/)
-    if (hash && file && existsSync(join(outDir, file))) sums.set(file, hash)
-  }
+for (const line of (readGeneratedFile(sumsFile) ?? '').split('\n')) {
+  const [hash, file] = line.split(/\s+/)
+  if (hash && file && existsSync(join(outDir, file))) sums.set(file, hash)
 }
 for (const b of built) sums.set(b.file, b.sha256)
-writeFileSync(sumsFile, [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([file, hash]) => `${hash}  ${file}`).join('\n') + '\n')
+writeGeneratedFile(sumsFile, [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([file, hash]) => `${hash}  ${file}`).join('\n') + '\n')
 console.log('')
 for (const b of built) console.log(`${b.file.padEnd(26)} ${megabytes(b.size).padStart(9)}  ${b.seconds.toFixed(1)}s  sha256 ${b.sha256.slice(0, 16)}`)
 console.log(`${args.out}/SHA256SUMS`)
