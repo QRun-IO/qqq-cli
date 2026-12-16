@@ -73,16 +73,17 @@ function actions(value: unknown): boolean {
 /** Validate the entire screen before replacing the last usable screen or submitting its actions. */
 function validScreen(value: unknown): value is DashboardScreen {
   if (!record(value) || typeof value.state !== 'string' || typeof value.title !== 'string' ||
-    !optionalStrings(value, 'subtitle', 'message') || !actions(value.actions)) return false
+    !optionalStrings(value, 'subtitle', 'message', 'view', 'asOf', 'dashboardId') || !actions(value.actions)) return false
   const fields = value.fields === undefined ? [] : value.fields
   const cards = value.cards === undefined ? [] : value.cards
   return Array.isArray(fields) && fields.every(field => record(field) &&
     typeof field.key === 'string' && typeof field.label === 'string' && typeof field.type === 'string' &&
-    optionalStrings(field, 'value') && (field.required === undefined || typeof field.required === 'boolean') &&
+    optionalStrings(field, 'value', 'fieldType') && (field.required === undefined || typeof field.required === 'boolean') &&
     (field.options === undefined ? field.type !== 'choice' : Array.isArray(field.options) &&
       field.options.every((option: unknown) => record(option) && typeof option.value === 'string' && typeof option.label === 'string'))) &&
     Array.isArray(cards) && cards.every(card => record(card) && typeof card.title === 'string' &&
       typeof card.kind === 'string' && optionalStrings(card, 'subtitle', 'message') &&
+      (card.controlApplied === undefined || typeof card.controlApplied === 'boolean') &&
       (card.width === undefined || Number.isInteger(card.width)) &&
       (card.actions === undefined || actions(card.actions)) &&
       (card.columns === undefined || strings(card.columns)) &&
@@ -93,6 +94,23 @@ export class DashboardSession {
   screen?: DashboardScreen
   values: Record<string, string> = {}
   constructor(private send: (body: Request) => Promise<DashboardScreen>) {}
+
+  get isBoard(): boolean {
+    const screen = this.screen
+    if (screen?.view) return screen.view === 'board'
+    return !!screen?.actions?.some(a => a.id === 'refresh') && screen.actions.some(a => ['add', 'list', 'filter'].includes(a.id ?? ''))
+  }
+
+  /** Reading and editing are presentation modes only. The server supplies every action. */
+  editing = false
+  get canToggleEdit(): boolean {
+    return this.screen?.view === 'board' && !!this.screen.cards?.length && !!this.screen.actions?.some(a => a.id === 'add')
+  }
+
+  visibleActions(actions: DashboardAction[] = []): DashboardAction[] {
+    if (!this.canToggleEdit || this.editing) return actions
+    return actions.filter(a => !/^(add|review|rename|delete|edit|up|down|duplicate|remove)(:|$)/.test(a.id ?? ''))
+  }
 
   actions(): DashboardAction[] {
     return [...(this.screen?.actions ?? []), ...(this.screen?.cards ?? []).flatMap(card => card.actions ?? [])]
@@ -111,6 +129,8 @@ export class DashboardSession {
     const next = await this.send(action === 'list' ? { action, state: '', values: {} } :
       { action, state: this.screen?.state ?? '', values: { ...this.values, ...overrides } })
     if (!validScreen(next)) throw new Error('Invalid My Dashboards response.')
+    if (/^(list|open:|go:|publish)/.test(action)) this.editing = false
+    if (['add', 'create', 'save'].includes(action)) this.editing = true
     this.screen = next
     this.values = Object.fromEntries((next.fields ?? []).map(f => [f.key, f.value ?? '']))
     return next

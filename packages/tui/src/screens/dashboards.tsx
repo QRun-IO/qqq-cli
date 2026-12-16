@@ -35,7 +35,7 @@ export class DashboardsScreen implements Screen {
     return !!this.session.screen?.fields?.some(field => this.session.values[field.key!] !== (field.value ?? ''))
   }
   refresh(): void {
-    const action = this.session.screen?.actions?.find(a => a.id === 'refresh' && a.label === 'Refresh')
+    const action = this.session.screen?.actions?.find(a => a.id === 'refresh' && this.session.isBoard)
     if (!this.dirty() && (!this.session.screen || action)) void this.step(action?.id ?? 'list')
   }
 
@@ -65,6 +65,10 @@ export class DashboardsScreen implements Screen {
     const initial = this.session.values[key] ?? ''
     const update = (value: string) => {
       this.session.values[key] = value
+      if (key === 'filter' && value !== initial && this.session.actions().some(a => a.id === 'configure')) {
+        this.session.values.match = ''
+        void this.step('configure')
+      }
       this.store.bump()
     }
     const label = dashboardText(field.label)
@@ -94,18 +98,27 @@ export class DashboardsScreen implements Screen {
     if (!screen) return this.loading ? [{ text: 'Loading…' }] : [{ text: 'Retry', action: () => void this.step('list') }]
     const rows: Row[] = []
     for (const text of [screen.subtitle, screen.message]) if (text) rows.push({ text: dashboardText(text), fg: theme().dim })
+    if (screen.asOf) rows.push({ text: 'Updated ' + dashboardText(screen.asOf), fg: theme().dim })
     for (const f of screen.fields ?? []) {
       const value = this.session.values[f.key!]
       const label = f.options?.find(o => o.value === value)?.label ?? value
       rows.push({ text: '  ' + dashboardText(f.label) + '  ›  ' + dashboardText(label), key: 'field:' + f.key, action: () => this.edit(f) })
     }
-    for (const a of screen.actions ?? []) rows.push(this.actionRow(a))
+    if (this.session.canToggleEdit) rows.push({
+      key: 'editMode', text: this.session.editing ? '  Preview' : '  Edit dashboard', fg: theme().acc2,
+      action: () => { this.session.editing = !this.session.editing; this.store.bump() },
+    })
+    for (const a of this.session.visibleActions(screen.actions)) if (a.id !== 'configure') rows.push(this.actionRow(a))
     for (const card of screen.cards ?? []) {
       rows.push({ text: '' })
       const [title, ...lines] = dashboardLines(card)
       rows.push({ text: title ?? '', bold: true, fg: theme().acc })
-      for (const text of lines) rows.push({ text, action: () => this.store.message(text, 'info', title) })
-      for (const a of card.actions ?? []) rows.push(this.actionRow(a))
+      if (card.controlApplied === false && screen.fields?.some(f => f.key === 'scope' && f.value))
+        rows.push({ text: 'Filter does not apply', fg: theme().dim })
+      const detail = card.kind === 'kpi' && card.actions?.find(a => a.id?.startsWith('detail:'))
+      for (const [i, text] of lines.entries()) rows.push({ text,
+        action: detail && i === lines.length - 1 ? () => void this.step(detail.id!) : () => this.store.message(text, 'info', title) })
+      for (const a of this.session.visibleActions(card.actions)) rows.push(this.actionRow(a))
     }
     if (!rows.some(r => r.action)) rows.push({ text: 'Reload', action: () => void this.step('list') })
     return rows

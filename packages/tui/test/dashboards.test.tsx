@@ -64,8 +64,12 @@ if (process.env.QQQ_DASHBOARD_TEST_URL) test('edit the shared CLI draft at 80x24
     for (let i = 0; i < 4; i++) await down()
     await enter()
     const draft = await waitFor(h, frame => frame.includes('Orders by site'))
-    expect(draft).toContain('Rename')
+    expect(draft).toContain('Edit dashboard')
+    expect(draft).not.toContain('Rename')
     expect(draft).not.toContain('Share with')
+    // Move from Site to Edit dashboard. Apply filter and Add widget precede Rename.
+    await down()
+    expect(await enter()).toContain('Rename')
     for (let i = 0; i < 3; i++) await down()
     await enter()
     await waitFor(h, frame => frame.includes('Dashboard details'))

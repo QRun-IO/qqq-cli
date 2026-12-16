@@ -16,7 +16,8 @@ test('direct dashboard commands reach a later page without inventing an open act
       const { action } = r.json as J
       if (action === 'list') return { title: 'Library', state: 'first', actions: [{ id: 'next', label: 'Next' }] }
       if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', kind: 'text', actions: [{ id: 'open:z', label: 'Open' }] }] }
-      return { title: 'Later', state: 'ready', actions: [] }
+      return { title: 'Later', state: 'ready', view: 'board', actions: [{ id: 'filter', label: 'Apply' }],
+        fields: [{ key: 'scope', type: 'choice', label: 'Location', options: [{ value: '', label: 'All' }, { value: 'B', label: 'West' }] }] }
     }],
   ])
   try {
@@ -25,6 +26,10 @@ test('direct dashboard commands reach a later page without inventing an open act
     assert.equal(shown.code, 0, shown.stderr)
     assert.deepEqual(stub.requests.filter(r => r.json).map(r => (r.json as J).action), ['list', 'next', 'open:z'])
     assert.equal(JSON.parse((await run('list', '--page', '2')).stdout).state, 'last')
+    const fields = JSON.parse((await run('controls', 'z')).stdout)
+    assert.deepEqual(fields[0].options.map((o: J) => o.value), ['', 'B'])
+    assert.equal((await run('show', 'z', '--filter', 'B')).code, 0)
+    assert.notEqual((await run('show', 'z', '--filter', 'A')).code, 0)
     assert.notEqual((await run('list', '--page', '0')).code, 0)
   } finally {
     await stub.close()

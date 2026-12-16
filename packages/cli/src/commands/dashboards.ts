@@ -43,10 +43,13 @@ async function page(session: DashboardSession, options: PageOptions, gallery = f
 }
 
 function lines(screen: DashboardScreen): string[] {
-  return [screen.title, screen.subtitle, screen.message].filter(Boolean).map(dashboardText).concat(
+  const scope = screen.view === 'board' && screen.fields?.find(f => f.key === 'scope')
+  const label = scope && scope.value && (scope.options?.find(o => o.value === scope.value)?.label ?? scope.value)
+  return [screen.title, screen.subtitle, screen.message, screen.asOf && 'Updated ' + screen.asOf,
+    scope && label ? dashboardText(scope.label) + ' · ' + dashboardText(label) : undefined].filter(Boolean).map(dashboardText).concat(
     (screen.cards ?? []).flatMap(card => {
       const id = card.actions?.find(a => /^(open|edit|detail|remove):/.test(a.id ?? ''))?.id
-      return ['', ...dashboardLines(card), ...(id ? ['ID ' + dashboardText(id.slice(id.indexOf(':') + 1))] : [])]
+      return ['', ...dashboardLines(card), ...(label && card.controlApplied === false ? ['Filter does not apply'] : []), ...(id ? ['ID ' + dashboardText(id.slice(id.indexOf(':') + 1))] : [])]
     }))
 }
 
@@ -76,8 +79,9 @@ async function interactive(c: Context, id?: string): Promise<void> {
         }
       } })
     }
+    if (session.canToggleEdit) menu.push({ label: session.editing ? 'Preview' : 'Edit dashboard', async run() { session.editing = !session.editing } })
     for (const section of [screen, ...(screen.cards ?? [])]) {
-      for (const action of section.actions ?? []) {
+      for (const action of session.visibleActions(section.actions)) {
         menu.push({ label: (section === screen ? '' : dashboardText(section.title) + ' / ') + dashboardText(action.label), async run() {
           if (action.confirm && !await c.confirm(dashboardText(action.confirm))) return
           await session.step(action.id!)
@@ -103,6 +107,15 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
     .option('--search <name>').option('--page <number>').action(async (options: PageOptions) => {
     const c = ctx()
     show(c, await page(await start(c), options))
+  })
+  noun.command('controls <id>').description('List available filters and authorized values for show --filter.').action(async (id: string) => {
+    const c = ctx()
+    const session = await start(c, id)
+    const fields = session.screen?.fields?.filter(f => f.key === 'scope') ?? []
+    const rows = fields.flatMap(field => (field.options ?? [{ label: field.fieldType ?? field.type, value: '' }]).map(option => ({
+      filter: dashboardText(field.label), label: dashboardText(option.label), value: dashboardText(option.value),
+    })))
+    c.print({ data: fields, rows, columns: ['filter', 'label', 'value'] })
   })
   noun.command('show <id>').description('Render cards at your current revision.').option('--filter <value>').action(async (id: string, opts: { filter?: string }) => {
     const c = ctx()

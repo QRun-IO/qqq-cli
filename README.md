@@ -214,6 +214,7 @@ qqq dashboards list --search Dispatch --page 1
 qqq dashboards gallery "$id" --search Orders
 qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site --preview
 qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site
+qqq dashboards controls "$id"
 qqq dashboards show "$id" --filter West
 qqq dashboards edit "$id" "$widget" --set width=12
 qqq dashboards detail "$id" "$widget" --filter West --page 1
@@ -228,6 +229,10 @@ qqq dashboards copy "$id" "My dispatch"
 ```
 
 Use the IDs from `list` and `show`. Source keys and available fields are application-specific.
+Use **Edit dashboard** to expose draft actions and **Preview** to return to reading. `controls` lists the labels and stable values for the current user. Pass the value to `--filter`. A fresh `show` without that option reads the original scope.
+
+Hosts with a registered table can also use the ordinary process runner. For example, `qqq process run addToDashboard_orders --filter-json query.json --values "title=Order count" "name=My orders"` makes a private dashboard from an authorized QQQ query.
+
 Use `--json` for the full response. For automated publication, review the output of `qqq dashboards show "$id" --json` and retain its `state` unchanged. Then run `qqq dashboards publish "$id" --if-state "$reviewed_state" --yes`. If another editor saved a change, review the new draft before publishing.
 `add` and `edit` only save drafts. Publishing requests a review of the latest draft and submits
 that revision. Access grants do not grant access to the underlying records.
