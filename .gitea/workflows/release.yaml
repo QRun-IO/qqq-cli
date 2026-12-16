@@ -14,7 +14,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   NODE_VERSION: 22.23.4
@@ -25,10 +25,12 @@ env:
 
 jobs:
   linux:
+    permissions:
+      contents: write
     runs-on: container-build
     timeout-minutes: 60
     container:
-      image: node:22.23.4-bookworm
+      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
       volumes:
         - /var/lib/gitea-job-workspace:${{ github.workspace }}
     env:
@@ -107,6 +109,8 @@ jobs:
           done
 
   macos:
+    permissions:
+      contents: write
     needs: linux
     runs-on: qqq-macos-arm64
     timeout-minutes: 45
@@ -164,6 +168,8 @@ jobs:
         run: if [[ -n ${TOOLS_DIR:-} ]]; then rm -rf "$TOOLS_DIR"; fi
 
   windows:
+    permissions:
+      contents: write
     needs: linux
     runs-on: qqq-windows-vm6218
     timeout-minutes: 45
@@ -230,11 +236,13 @@ jobs:
         run: if ($env:TOOLS_DIR) { Remove-Item -Recurse -Force $env:TOOLS_DIR -ErrorAction SilentlyContinue }
 
   publish:
+    permissions:
+      contents: write
     needs: [linux, macos, windows]
     runs-on: container-build
     timeout-minutes: 30
     container:
-      image: node:22.23.4-bookworm
+      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
       volumes:
         - /var/lib/gitea-job-workspace:${{ github.workspace }}
     env:

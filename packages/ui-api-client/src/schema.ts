@@ -11172,12 +11172,19 @@ export interface components {
         DashboardsCardV1: {
             actions?: components["schemas"]["DashboardsActionV1"][];
             columns?: string[];
+            drill?: components["schemas"]["DashboardsDrillV1"];
             kind?: string;
             message?: string;
             rows?: string[][];
             subtitle?: string;
             title?: string;
             width?: number;
+        };
+        DashboardsDrillV1: {
+            columnField?: string;
+            filter?: Record<string, never>;
+            rowField?: string;
+            tableName?: string;
         };
         DashboardsFieldV1: {
             key?: string;
@@ -11201,6 +11208,7 @@ export interface components {
         DashboardsScreenV1: {
             actions?: components["schemas"]["DashboardsActionV1"][];
             cards?: components["schemas"]["DashboardsCardV1"][];
+            dashboardId?: string;
             fields?: components["schemas"]["DashboardsFieldV1"][];
             message?: string;
             state?: string;

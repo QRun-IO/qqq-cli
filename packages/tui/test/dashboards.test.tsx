@@ -19,7 +19,7 @@ test('My Dashboards navigates a card, edits a field and renders the draft withou
     h.store.client = new TuiClient({ server: 'https://stub.invalid', fetch: (async (_url: unknown, init: RequestInit) => {
       const request = JSON.parse(String(init.body))
       requests.push(request)
-      if (request.action === 'list') return Response.json({ title: 'My Dashboards', state: 'A', actions: [], cards: [{ title: 'Sales', actions: [{ id: 'open:1', label: 'Open' }] }] })
+      if (request.action === 'list') return Response.json({ title: 'My Dashboards', state: 'A', actions: [], cards: [{ title: 'Sales', kind: 'text', actions: [{ id: 'open:1', label: 'Open' }] }] })
       if (request.action === 'open:1') return Response.json({ title: 'Rename', state: 'B', fields: [{ key: 'name', label: 'Name', type: 'text' }], actions: [{ id: 'save', label: 'Save draft' }] })
       return Response.json({ title: 'Draft 2', state: 'C', actions: [{ id: 'review', label: 'Review and publish' }], cards: [{ title: 'Orders', kind: 'bar', columns: ['Day','Count'], rows: [['Monday','42']] }] })
     }) as typeof fetch })

@@ -48,6 +48,47 @@ export function dashboardLines(card: DashboardCard): string[] {
   return lines
 }
 
+type DashboardObject = Record<string, unknown>
+
+function record(value: unknown): value is DashboardObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function strings(value: unknown): boolean {
+  return Array.isArray(value) && value.every(cell => typeof cell === 'string')
+}
+
+function optionalStrings(item: DashboardObject, ...keys: string[]): boolean {
+  return keys.every(key => item[key] === undefined || typeof item[key] === 'string')
+}
+
+function actions(value: unknown): boolean {
+  return Array.isArray(value) && value.every(action => record(action) &&
+    typeof action.id === 'string' && action.id.length > 0 && typeof action.label === 'string' &&
+    optionalStrings(action, 'confirm') &&
+    (action.primary === undefined || typeof action.primary === 'boolean') &&
+    (action.destructive === undefined || typeof action.destructive === 'boolean'))
+}
+
+/** Validate the entire screen before replacing the last usable screen or submitting its actions. */
+function validScreen(value: unknown): value is DashboardScreen {
+  if (!record(value) || typeof value.state !== 'string' || typeof value.title !== 'string' ||
+    !optionalStrings(value, 'subtitle', 'message') || !actions(value.actions)) return false
+  const fields = value.fields === undefined ? [] : value.fields
+  const cards = value.cards === undefined ? [] : value.cards
+  return Array.isArray(fields) && fields.every(field => record(field) &&
+    typeof field.key === 'string' && typeof field.label === 'string' && typeof field.type === 'string' &&
+    optionalStrings(field, 'value') && (field.required === undefined || typeof field.required === 'boolean') &&
+    (field.options === undefined ? field.type !== 'choice' : Array.isArray(field.options) &&
+      field.options.every((option: unknown) => record(option) && typeof option.value === 'string' && typeof option.label === 'string'))) &&
+    Array.isArray(cards) && cards.every(card => record(card) && typeof card.title === 'string' &&
+      typeof card.kind === 'string' && optionalStrings(card, 'subtitle', 'message') &&
+      (card.width === undefined || Number.isInteger(card.width)) &&
+      (card.actions === undefined || actions(card.actions)) &&
+      (card.columns === undefined || strings(card.columns)) &&
+      (card.rows === undefined || (Array.isArray(card.rows) && card.rows.every(strings))))
+}
+
 export class DashboardSession {
   screen?: DashboardScreen
   values: Record<string, string> = {}
@@ -69,7 +110,7 @@ export class DashboardSession {
     }
     const next = await this.send(action === 'list' ? { action, state: '', values: {} } :
       { action, state: this.screen?.state ?? '', values: { ...this.values, ...overrides } })
-    if (typeof next?.state !== 'string' || !Array.isArray(next.actions)) throw new Error('Invalid My Dashboards response.')
+    if (!validScreen(next)) throw new Error('Invalid My Dashboards response.')
     this.screen = next
     this.values = Object.fromEntries((next.fields ?? []).map(f => [f.key, f.value ?? '']))
     return next

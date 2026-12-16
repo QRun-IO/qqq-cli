@@ -15,7 +15,7 @@ test('direct dashboard commands reach a later page without inventing an open act
     [/^POST \/qbit\/dashboards\/workspace$/, r => {
       const { action } = r.json as J
       if (action === 'list') return { title: 'Library', state: 'first', actions: [{ id: 'next', label: 'Next' }] }
-      if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', actions: [{ id: 'open:z', label: 'Open' }] }] }
+      if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', kind: 'text', actions: [{ id: 'open:z', label: 'Open' }] }] }
       return { title: 'Later', state: 'ready', actions: [] }
     }],
   ])
@@ -39,16 +39,16 @@ test('dashboard uses only advertised actions and reviews the current draft befor
     [/^POST \/qbit\/dashboards\/workspace$/, r => {
       const { action } = r.json as J
       const actions = (id: string) => [{ id, label: id }]
-      if (action === 'list') return { title: 'Library', state: 'start', actions: [], cards: [{ title: 'Sales', actions: actions('open:1') }] }
-      if (action === 'open:1') return { title: 'Sales', state: 'draft', actions: actions('review'), cards: [{ title: 'Orders', actions: actions('edit:y') }] }
-      if (action === 'edit:y') return { title: 'Widget', state: 'widget', actions: actions('save'), fields: [{ key: 'title', value: 'Orders' }, { key: 'display', value: 'bar' }] }
+      if (action === 'list') return { title: 'Library', state: 'start', actions: [], cards: [{ title: 'Sales', kind: 'text', actions: actions('open:1') }] }
+      if (action === 'open:1') return { title: 'Sales', state: 'draft', actions: actions('review'), cards: [{ title: 'Orders', kind: 'text', actions: actions('edit:y') }] }
+      if (action === 'edit:y') return { title: 'Widget', state: 'widget', actions: actions('save'), fields: [{ key: 'title', label: 'Title', type: 'text', value: 'Orders' }, { key: 'display', label: 'Display', type: 'text', value: 'bar' }] }
       if (action === 'review') return { title: 'Publish revision 2?', state: 'confirmed', actions: actions('publish') }
       return { title: 'Sales', state: 'done', actions: [], cards: [{ kind: 'kpi', title: 'Orders', rows: [['42']] }] }
     }],
   ])
   try {
     const run = (...args: string[]) => runCli(['--server', stub.url, 'dashboards', ...args], { ...box.env, QQQ_TOKEN: 'test' })
-    const result = await run('publish', '1', '--yes', '--json')
+    const result = await run('publish', '1', '--yes', '--if-state', 'draft', '--json')
     assert.equal(result.code, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).cards[0].rows[0][0], '42')
     assert.deepEqual(stub.requests.filter(r => r.json).map(r => r.json), [
@@ -57,6 +57,10 @@ test('dashboard uses only advertised actions and reviews the current draft befor
       { action: 'review', state: 'draft', values: {} },
       { action: 'publish', state: 'confirmed', values: {} },
     ])
+    assert.match((await run('publish', '1', '--yes')).stderr, /--if-state/)
+    assert.match((await run('publish', '1', '--yes', '--if-state', 'earlier')).stderr, /dashboard changed/)
+    assert.equal(stub.requests.filter(r => (r.json as J)?.action === 'review').length, 1)
+    assert.equal(stub.requests.filter(r => (r.json as J)?.action === 'publish').length, 1)
     const denied = await run('share', '1', 'role', 'ops', 'editor')
     assert.notEqual(denied.code, 0)
     assert.equal(stub.requests.some(r => (r.json as J)?.action === 'sharing'), false)
@@ -77,8 +81,8 @@ test('sharing follows authorized recipient pages and keeps the last access revis
       const action = String((r.json as J).action)
       const next: Record<string, string> = { list: 'open:1', 'open:1': 'sharing', sharing: 'audience:user', 'audience:user': 'recipientNext:user', 'recipientNext:user': 'grant:user' }
       const value = action === 'recipientNext:user' ? 'b' : 'a'
-      return { title: 'Access', state: action, actions: next[action] ? [{ id: next[action] }] : [], fields:
-        action.endsWith(':user') ? [{ key: 'audience', type: 'choice', value, options: [{ value }] }, { key: 'scope', value: 'READ_ONLY' }] : [] }
+      return { title: 'Access', state: action, actions: next[action] ? [{ id: next[action], label: 'Next' }] : [], fields:
+        action.endsWith(':user') ? [{ key: 'audience', label: 'Audience', type: 'choice', value, options: [{ value, label: value }] }, { key: 'scope', type: 'text', label: 'Scope', value: 'READ_ONLY' }] : [] }
     }],
   ])
   try {

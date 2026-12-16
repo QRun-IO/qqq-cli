@@ -5,6 +5,7 @@
 
 import type { Command } from 'commander'
 import { DashboardSession, dashboardLines, dashboardText, type DashboardScreen } from '@qrun-io/qqq-core'
+import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { UsageError, type Context } from '../context.js'
 import { ask } from '../prompt.js'
 
@@ -86,7 +87,13 @@ async function interactive(c: Context, id?: string): Promise<void> {
     const answer = await ask(['', ...lines(screen), '', ...menu.map((entry, i) => (i + 1) + '. ' + entry.label), 'Choose a number or q to quit > '].join('\n'))
     if (answer.trim().toLowerCase() === 'q') return
     const selection = menu[Number(answer) - 1]
-    if (selection) await selection.run()
+    if (!selection) continue
+    try {
+      await selection.run()
+    } catch (error) {
+      if (!(error instanceof UiApiError) || error.status !== 400) throw error
+      c.note(dashboardText(error.message))
+    }
   }
 }
 
@@ -204,9 +211,15 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
     if (!action?.id) throw new UsageError('No matching grant.')
     if (await c.confirm(dashboardText(action.confirm))) show(c, await session.step(action.id))
   })
-  noun.command('publish <id>').description('Review the latest saved draft and publish it for viewers.').action(async (id: string) => {
+  noun.command('publish <id>').description('Review the latest saved draft and publish it for viewers.')
+    .option('--if-state <state>', 'Require the state returned by dashboards show --json. Required with --yes.')
+    .action(async (id: string, options: { ifState?: string }) => {
     const c = ctx()
+    if (c.options.yes && !options.ifState) throw new UsageError('Pass --if-state with the state from the draft you reviewed.')
     const session = await start(c, id)
+    if (options.ifState !== undefined && options.ifState !== session.screen?.state) {
+      throw new UsageError('The dashboard changed. Review the new draft before publishing.')
+    }
     const review = await session.step('review')
     if (await c.confirm(lines(review).join('\n') + '\nPublish this revision?')) show(c, await session.step('publish'))
   })

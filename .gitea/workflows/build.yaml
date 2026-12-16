@@ -2,16 +2,28 @@ name: build
 on:
   push:
     branches: ['**']
+permissions:
+  contents: read
+
 jobs:
+  pr:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/pr-gates.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+  security:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
   node:
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/node.yaml@v1
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/node.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
     with:
       node-version: '22'
-      # The TUI (packages/tui) is not an npm workspace and needs Bun; build and test cover the four
-      # Node workspaces only, as the old CI did.
       commands: |
         npm run generate
         git diff --exit-code -- packages/ui-api-client/src/schema.ts packages/core/src/api/operations.ts
         npm run build
         npm test
         npm run lint
+        curl -fsSLo /tmp/bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip
+        echo 'e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76  /tmp/bun.zip' | sha256sum -c -
+        python3 -m zipfile -e /tmp/bun.zip /tmp
+        chmod +x /tmp/bun-linux-x64-baseline/bun
+        export PATH="/tmp/bun-linux-x64-baseline:$PATH"
+        npm run test:tui
+        cd packages/tui && bun run typecheck

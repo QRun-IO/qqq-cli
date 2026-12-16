@@ -228,7 +228,7 @@ qqq dashboards copy "$id" "My dispatch"
 ```
 
 Use the IDs from `list` and `show`. Source keys and available fields are application-specific.
-Use `--json` for the full response and `--yes` for explicit confirmation in automation.
+Use `--json` for the full response. For automated publication, review the output of `qqq dashboards show "$id" --json` and retain its `state` unchanged. Then run `qqq dashboards publish "$id" --if-state "$reviewed_state" --yes`. If another editor saved a change, review the new draft before publishing.
 `add` and `edit` only save drafts. Publishing requests a review of the latest draft and submits
 that revision. Access grants do not grant access to the underlying records.
 
@@ -396,3 +396,9 @@ a generated-code drift check on every push; it publishes nothing ([`docs/ci-lane
 - Bugs and feature requests: [issues](https://github.com/QRun-IO/qqq-cli/issues).
 
 Licensed under the [Apache License 2.0](LICENSE). QQQ itself is a separate project with its own license.
+
+## Dashboard quick start
+
+On a server advertising `dashboards`, run `qqq dashboards browse` to open the interactive library or `qqq dashboards list --json` for scripts. The full-screen terminal UI uses the same authenticated workspace. Save a draft, review the revision and publish it when ready for viewers. Data is always read with the caller's permissions.
+
+**Target tier** Product · [KofTwentyTwo standards 1.2.1](https://git.kof22.com/KofTwentyTwo/standards) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)

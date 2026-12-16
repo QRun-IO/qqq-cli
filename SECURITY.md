@@ -42,3 +42,9 @@ this project.
 Dependabot watches the npm workspaces and the TUI's Bun lockfile ([.github/dependabot.yml](.github/dependabot.yml)).
 Never commit secrets: use `QQQ_TOKEN` or the keyring, and keep tokens and private hostnames out of
 issues and logs you share.
+
+## Response targets
+
+Report suspected vulnerabilities privately to [security@qrun.io](mailto:security@qrun.io). Include the affected version, minimal reproduction using synthetic data, expected behavior and impact. Omit credentials, customer data and session tokens. Keep details out of public issues and logs.
+
+We aim to acknowledge the report within 7 days and provide an initial assessment within 14 days. Remediation targets are 7 days for critical issues, 30 days for high severity, 90 days for medium severity and the next maintenance release for low severity. Coordinate disclosure with the security team, normally within 90 days.
