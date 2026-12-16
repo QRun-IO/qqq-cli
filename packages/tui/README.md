@@ -309,7 +309,9 @@ when the metadata declares `homeAppName`. Tab moves between panels; `v` orders t
 Sign-in (profiles; MOCK and FULLY_ANONYMOUS get a server session; TABLE_BASED asks for a username and a
 masked password, sent once and never stored; OAUTH2 signs in in the browser with authorization code + PKCE
 on a loopback redirect, or with the device flow; AUTH_0 uses the browser with the API audience and keeps the
-server session; a 401 mid-use opens sign-in on top and returns to the same screen; sign-out can end the
+server session. Startup verifies the session with fresh metadata. A 401 mid-use opens sign-in on top
+and returns to the same screen once the replacement session is verified. If the server rejects
+`QQQ_TOKEN`, replace or unset the override and restart. Sign-out can end the
 provider session too; the sign-in is shared with the CLI), home (apps with counts, recently viewed), app home
 (widgets drawn from render blocks: stats, bar charts in block characters, sparklines, percentage bars,
 tables, steppers, then sections with record counts), table grid (server paging, sort, columns that use the

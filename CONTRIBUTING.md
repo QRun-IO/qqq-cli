@@ -19,13 +19,19 @@ Security problems: see [SECURITY.md](SECURITY.md), never a public issue.
 
 ## Setup
 
-- Node.js 20 or later (CI runs 22) and npm. The workspaces share the root `package-lock.json`.
+- Node.js 22.23.4 and npm for the full CI checks. The workspaces share the root `package-lock.json`.
+- Install pre-commit and Gitleaks 8.30.1 to check staged files for secrets before each commit.
 - Bun 1.4 or later, for the TUI and for building binaries (`brew install bun`, or https://bun.sh).
 - For trying changes against a real server: the QQQ sample server (Java 21, Maven), see [TRY-IT.md](TRY-IT.md).
-  `npm run mock` serves the API document with Prism on http://127.0.0.1:4010 when no server is at hand.
+  `npm run mock` serves the OpenAPI document with Prism on http://127.0.0.1:4010 when no server is at hand.
+  The mock rejects Postman collections. Prism imports its Postman converter even for OpenAPI,
+  so the root npm override points that converter at [a local guard](scripts/prism-openapi-only).
+  This keeps Postman's legacy Faker dependency (GHSA-qxc2-j82w-r537) out of the install.
+  Keep the override until upstream drops that dependency or upgrades it to a fixed version.
 
 ```sh
-git clone https://github.com/QRun-IO/qqq-cli && cd qqq-cli
+git clone https://git.kof22.com/QRun-IO/qqq-cli && cd qqq-cli
+pre-commit install
 npm ci
 npm run build
 node packages/cli/dist/main.js --help        # the CLI from the checkout
@@ -37,9 +43,12 @@ node packages/cli/dist/main.js ui            # the TUI from source (runs Bun)
 Every pull request must pass, locally and in CI:
 
 ```sh
+npm run generate                             # verify generated sources have no unexpected changes
 npm run build && npm test && npm run lint    # lint: license headers, no cross-package src imports, version consistency
-npm run test:tui                             # when packages/tui or the kernel changed
-npm run typecheck:tui                        # likewise
+npm run coverage:cache                       # Node 22+, 100% line coverage of the metadata cache
+npm run fuzz                                 # after build, see docs/security/fuzzing.md
+npm run typecheck:tui
+npm run test:tui -- --coverage
 ```
 
 When the API document changes (`npm run spec:merge` or `npm run spec:merge-extensions`), run
@@ -63,9 +72,12 @@ When the API document changes (`npm run spec:merge` or `npm run spec:merge-exten
 
 ## Commits and pull requests
 
-- **Signed commits are required on `main`** (`git commit -S`; set up SSH or GPG signing in GitHub). Unsigned
-  commits cannot be merged.
-- Conventional-commit subjects (`feat(cli): ...`, `fix(core): ...`, `docs: ...`), with a body that says why.
+- Use [Conventional Commits](https://www.conventionalcommits.org/) subjects such as `fix(core): ...`
+  and explain the reason in the body.
+- Sign each commit and include your [Developer Certificate of Origin](https://developercertificate.org/)
+  (DCO) sign-off with `git commit -S -s`. The human contributor must review the work and add their
+  own matching `Signed-off-by` trailer. Disclose substantial AI assistance in the pull request and
+  include the model in a `Co-Authored-By` trailer.
 - Branch from `main`; one topic per pull request. Fill in the pull request template, including how you
   tested against a server.
 - User-visible changes get a line in [CHANGELOG.md](CHANGELOG.md) under the next version, and new or

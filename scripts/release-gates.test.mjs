@@ -1,0 +1,129 @@
+/*
+ * Copyright 2026 QRun.IO, Inc.
+ * Licensed under the Apache License, Version 2.0 (see LICENSE).
+ */
+
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { promisify } from 'node:util'
+import { checkCodeQL } from './check-codeql.mjs'
+import { draftAssets, manifest } from './release-assets.mjs'
+
+test('the security gate reads scores from both built-in and extension rules', () => {
+   for (const extension of [false, true]) {
+      const rule = { id: 'fixture', properties: { 'security-severity': '6.9' } }
+      const tool = extension ? { driver: {}, extensions: [{ rules: [rule] }] } : { driver: { rules: [rule] } }
+      const report = { runs: [{ tool, results: [{ ruleId: rule.id, level: 'warning' }] }] }
+      checkCodeQL(report)
+      for (const score of ['7.0', '9.8', 'invalid']) {
+         rule.properties['security-severity'] = score
+         assert.throws(() => checkCodeQL(report), /Blocking/)
+      }
+   }
+})
+
+test('an empty, failed or unresolved analysis cannot pass', () => {
+   assert.throws(() => checkCodeQL({ runs: [] }))
+   const run = { tool: { driver: { rules: [{ id: 'known' }] } }, results: [] }
+   checkCodeQL({ runs: [run] })
+   assert.throws(() => checkCodeQL({ runs: [{ ...run, invocations: [{ executionSuccessful: false }] }] }))
+   for (const result of [{ ruleId: 'unknown' }, { ruleId: 'known', level: 'error' }]) {
+      assert.throws(() => checkCodeQL({ runs: [{ ...run, results: [result] }] }))
+   }
+})
+
+test('a published release, wrong tag or ambiguous draft cannot be modified', () => {
+   const asset = { name: 'SHA256SUMS', id: 1 }
+   const draft = { draft: true, id: 42, tag_name: 'v1.3.1', assets: [asset] }
+   assert.equal(draftAssets(draft, draft.tag_name).get(asset.name), asset)
+   for (const change of [{ draft: false }, { tag_name: 'v1.3.0' }, { assets: [] }, { assets: [asset, asset] }]) {
+      assert.throws(() => draftAssets({ ...draft, ...change }, draft.tag_name))
+   }
+})
+
+test('the complete release requires exactly the five binaries and versioned SBOM from their own jobs', () => {
+   const sum = name => 'a'.repeat(64) + '  ' + name + '\n'
+   const shared = ['qqq-linux-x64', 'qqq-linux-arm64', 'qqq-darwin-x64', 'qqq-cli-1.3.1.cdx.json'].map(sum).join('')
+   const mac = sum('qqq-darwin-arm64')
+   const win = sum('qqq-windows-x64.exe')
+   const parse = (s, m, w) => manifest('1.3.1', s, m, w)
+   assert.equal(parse(shared, mac, win).size, 6)
+   for (const bad of [shared.slice(1), shared + shared, shared.replace('1.3.1', '1.3.0'), shared + sum('../other')]) {
+      assert.throws(() => parse(bad, mac, win))
+   }
+   assert.throws(() => parse(shared, win, mac))
+   assert.throws(() => parse(shared, mac, ''))
+})
+
+test('native jobs and the draft handoff verify every byte before exposing publish outputs', async t => {
+   const dir = mkdtempSync(join(tmpdir(), 'qqq-draft-test-'))
+   t.after(() => rmSync(dir, { recursive: true, force: true }))
+   mkdirSync(join(dir, 'packages/cli'), { recursive: true })
+   writeFileSync(join(dir, 'packages/cli/package.json'), '{"version":"1.3.1"}')
+   mkdirSync(join(dir, 'dist'))
+   const base = '/api/v1/repos/QRun-IO/qqq-cli/releases'
+   const files = new Map()
+   let nextId = 1
+   const put = (name, content) => files.set(name, { id: nextId++, content })
+   const hash = text => createHash('sha256').update(text).digest('hex')
+   const names = ['qqq-linux-x64', 'qqq-linux-arm64', 'qqq-darwin-x64', 'qqq-cli-1.3.1.cdx.json']
+   for (const name of names) put(name, name)
+   const shared = names.map(name => hash(name) + '  ' + name + '\n').join('')
+   put('SHA256SUMS', shared)
+   const server = createServer(async (req, res) => {
+      const url = new URL(req.url, origin)
+      if (req.headers.authorization !== 'token fixture') return res.writeHead(403).end()
+      if (url.pathname === base + '/tags/v1.3.1') {
+         const assets = [...files].map(([name, { id }]) => ({ name, id, browser_download_url: origin + '/' + name }))
+         return res.end(JSON.stringify({ draft: true, id: 42, tag_name: 'v1.3.1', assets }))
+      }
+      if (req.method === 'POST' && url.pathname === base + '/42/assets') {
+         const data = await new Request(url, { method: 'POST', headers: req.headers, body: req, duplex: 'half' }).formData()
+         const attachment = data.get('attachment')
+         if (attachment.name !== url.searchParams.get('name')) return res.writeHead(400).end()
+         put(attachment.name, await attachment.text())
+         return res.writeHead(201).end()
+      }
+      if (req.method === 'DELETE') {
+         for (const [name, { id }] of files) {
+            if (url.pathname === base + '/42/assets/' + id) {
+               files.delete(name)
+               return res.writeHead(204).end()
+            }
+         }
+      }
+      const asset = files.get(url.pathname.slice(1))
+      if (asset) return res.end(asset.content)
+      res.writeHead(404).end()
+   })
+   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+   t.after(() => server.close())
+   const origin = 'http://127.0.0.1:' + server.address().port
+   const env = { ...process.env, TEMP: dir, TMPDIR: dir, TMP: dir, TOKEN: 'fixture', HAS_PUBLISHER: 'true',
+      GITHUB_SERVER_URL: origin, GITHUB_REPOSITORY: 'QRun-IO/qqq-cli', GITHUB_REF_NAME: 'v1.3.1',
+      GITHUB_ENV: join(dir, 'env') }
+   const run = operation => promisify(execFile)(process.execPath,
+      [join(import.meta.dirname, 'release-assets.mjs'), operation], { env, cwd: dir, timeout: 15000 })
+   for (const [name, output] of [['qqq-darwin-arm64', 'MACOS_SUMS'], ['qqq-windows-x64.exe', 'WINDOWS_SUMS']]) {
+      env.GITHUB_OUTPUT = join(dir, output)
+      writeFileSync(join(dir, 'dist', name), name)
+      await run(name)
+      env[output] = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().slice('sums='.length)
+   }
+   put(names[0], 'corrupted')
+   await assert.rejects(run('finalize'), /Draft checksum mismatch/)
+   assert.equal(files.get('SHA256SUMS').content, shared)
+   put(names[0], names[0])
+   await run('finalize')
+   const outputs = readFileSync(env.GITHUB_ENV, 'utf8')
+   assert.match(outputs, /^VERSION=1\.3\.1\nRELEASE_ID=42\n/)
+   const sums = readFileSync(outputs.match(/^SUMS_FILE=(.+)$/m)[1], 'utf8')
+   assert.equal(sums, shared + env.MACOS_SUMS + '\n' + env.WINDOWS_SUMS + '\n')
+   assert.equal(files.get('SHA256SUMS').content, sums)
+})

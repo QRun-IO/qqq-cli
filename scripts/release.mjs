@@ -91,6 +91,8 @@ if (!cli.version.includes('-') && !report.ready) {
   fail(`${cli.version} is a final version and the readiness gate is not met (above); a prerelease (-rc.N) is not gated`)
 }
 step('test', 'npm', ['test'])
+step('cache coverage', 'npm', ['run', 'coverage:cache'])
+step('parser and redaction fuzzing', 'node', ['scripts/fuzz.mjs', '--iterations=20000'])
 step('lint', 'npm', ['run', 'lint'])
 step('TUI tests', 'npm', ['run', 'test:tui'])
 step('TUI type check', 'npm', ['run', 'typecheck:tui'])
@@ -114,4 +116,4 @@ if (!report.ready) {
   printReport(report, { limit: 5 })
   console.log('')
 }
-console.log('Note: every package version must be new in the registry; bump any that is already published.')
+console.log('The registry skips published versions. Bump each package whose contents changed.')
