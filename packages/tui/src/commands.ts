@@ -49,6 +49,7 @@ import { errorText, shellSplit } from './util/text'
 import { openPrintJobs, printScreen } from './printing'
 import { withPrintEntry } from './overlays/actions'
 import { openHistory } from './history/screen'
+import { StudioScreen } from './screens/studio'
 import { undoEntries, undoLabel, undoLast, undoList } from './edit-guard'
 import { searchLines } from './history/reverse-search'
 import { changeEvent, commandEvent, history } from './history/record'
@@ -86,8 +87,9 @@ export const TUI_COMMAND_HELP: Record<string, string> = {
   tab: 'tabs: new, close, N, next, prev, list (Ctrl+T, Ctrl+W)', restore: 'reopen the last session on start: on or off',
 }
 
-TUI_COMMANDS.push('live', 'notify', 'notifications', 'whatsnew', 'changelog', 'releases', 'update', 'updates', 'settings')
+TUI_COMMANDS.push('live', 'notify', 'notifications', 'studio', 'whatsnew', 'changelog', 'releases', 'update', 'updates', 'settings')
 Object.assign(TUI_COMMAND_HELP, {
+  studio: 'Design apps, inspect relationships and publish a reviewed revision',
   live: 'live updates of open grids and records: on or off',
   notify: 'notifications in the terminal: desktop, bell or off',
   notifications: 'the notification list',
@@ -494,6 +496,9 @@ export class Commands implements CommandsLike {
         }
         case 'undo': return rest[0] === 'list' ? undoList(s) : rest.length ? fail('undo | undo list') : undoLast(s)
         case 'doctor': case 'check': return this.doctor()
+        case 'studio':
+          if (!s.extensions.has('studio')) return fail(s.extensions.missing('studio'))
+          return s.push(new StudioScreen(s))
         case 'whatsnew': case 'changelog': case 'releases':
           return this.releaseNotes(rest[0])
         case 'update': case 'updates': {
@@ -946,6 +951,7 @@ export class Commands implements CommandsLike {
     out.push({ section: 'Go to', label: 'Favorites', disabled: s.extensions.has('collaboration') ? 'not yet implemented in qqq ui (use :api)' : 'needs the collaboration extension' })
     // Work
     out.push({ section: 'Work', label: 'Jobs', detail: `active ${s.status.jobs}`, command: 'jobs', disabled: (s.version?.features ?? []).includes('durableJobs') ? undefined : 'n/a: the server lists no jobs', run: () => this.jobs() })
+    if (s.extensions.has('studio')) out.push({ section: 'Work', label: 'Studio', command: 'studio', run: () => s.push(new StudioScreen(s)) })
     out.push({ section: 'Work', label: 'Print jobs', detail: s.status.print, command: 'printjobs', disabled: s.extensions.has('printing') ? undefined : 'needs the printing extension', run: () => openPrintJobs(s) })
     out.push({ id: 'work:notifications', section: 'Work', label: 'Notifications', detail: `${s.notifications.unread()} unread`, command: 'notifications', run: () => openNotifications(s) })
     out.push({ section: 'Work', label: 'Alerts (server inbox)', disabled: s.extensions.has('alerts') ? 'not yet implemented in qqq ui (use :api)' : 'needs the alerts extension' })

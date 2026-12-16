@@ -4100,6 +4100,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/qqq/v1/qbit/studio/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Build and publish apps
+         * @description List available designs. Save with the last revision or zero for new apps. Plan the saved revision, then publish its digest with a unique request UUID. Retry with the same UUID. Archive with the current generation. Recover a prior revision by saving it as a new draft.
+         */
+        post: operations["studioWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -11141,6 +11161,138 @@ export interface components {
             /** @enum {string} */
             format: "PDF" | "ZPL";
             testProfile?: string;
+        };
+        StudioDefinitionV1: {
+            grants?: components["schemas"]["StudioGrantV1"][];
+            label?: string;
+            name?: string;
+            parent?: string;
+            processes?: components["schemas"]["StudioFlowV1"][];
+            tables?: components["schemas"]["StudioTableV1"][];
+        };
+        StudioDiagramV1: {
+            entities?: components["schemas"]["StudioEntityV1"][];
+            relations?: components["schemas"]["StudioRelationV1"][];
+        };
+        StudioDraftV1: {
+            active?: number;
+            archived?: boolean;
+            definition?: components["schemas"]["StudioDefinitionV1"];
+            revision?: number;
+        };
+        StudioEntityV1: {
+            columns?: string[];
+            label?: string;
+            name?: string;
+        };
+        StudioEventV1: {
+            actor?: string;
+            archived?: boolean;
+            created?: string;
+            generation?: number;
+            revision?: number;
+        };
+        StudioFieldV1: {
+            access?: string;
+            label?: string;
+            length?: number;
+            name?: string;
+            reference?: string;
+            required?: boolean;
+            scope?: string;
+            search?: boolean;
+            /** @enum {string} */
+            type?: "STRING" | "TEXT" | "INTEGER" | "LONG" | "DECIMAL" | "BOOLEAN" | "DATE" | "TIME" | "DATE_TIME";
+        };
+        StudioFlowV1: {
+            label?: string;
+            /** @enum {string} */
+            mode?: "INSERT" | "UPDATE";
+            name?: string;
+            steps?: components["schemas"]["StudioStepV1"][];
+            table?: string;
+        };
+        StudioGrantV1: {
+            /** @enum {string} */
+            kind?: "USER" | "GROUP" | "ROLE";
+            rights?: ("READ" | "INSERT" | "EDIT" | "DELETE" | "RUN" | "DESIGN")[];
+            subject?: string;
+            target?: string;
+        };
+        StudioIndexV1: {
+            fields?: string[];
+            unique?: boolean;
+        };
+        StudioPlanV1: {
+            blockers?: string[];
+            changes?: string[];
+            digest?: string;
+            generation?: number;
+            revision?: number;
+            shared?: boolean;
+        };
+        StudioRelationV1: {
+            cardinality?: string;
+            child?: string;
+            field?: string;
+            host?: boolean;
+            parent?: string;
+            required?: boolean;
+        };
+        StudioReleaseV1: {
+            app?: string;
+            archived?: boolean;
+            generation?: number;
+            revision?: number;
+        };
+        StudioRequestV1: {
+            /** @enum {string} */
+            action?: "list" | "get" | "history" | "revision" | "preview" | "save" | "plan" | "publish" | "archive";
+            app?: string;
+            definition?: components["schemas"]["StudioDefinitionV1"];
+            digest?: string;
+            generation?: number;
+            request?: string;
+            revision?: number;
+        };
+        StudioResponseV1: {
+            canAskAssistant?: boolean;
+            canAuthorScripts?: boolean;
+            canCreate?: boolean;
+            canPublishShared?: boolean;
+            definition?: components["schemas"]["StudioDefinitionV1"];
+            diagram?: components["schemas"]["StudioDiagramV1"];
+            draft?: components["schemas"]["StudioDraftV1"];
+            drafts?: components["schemas"]["StudioDraftV1"][];
+            generation?: number;
+            history?: components["schemas"]["StudioEventV1"][];
+            linkTypes?: {
+                [key: string]: string;
+            };
+            parents?: string[];
+            plan?: components["schemas"]["StudioPlanV1"];
+            readApi?: string;
+            references?: string[];
+            release?: components["schemas"]["StudioReleaseV1"];
+            scripts?: components["schemas"]["StudioScriptV1"][];
+            securityKeys?: string[];
+        };
+        StudioScriptV1: {
+            label?: string;
+            pin?: string;
+        };
+        StudioStepV1: {
+            field?: string;
+            /** @enum {string} */
+            op?: "INPUT" | "SET" | "REQUIRE" | "COPY" | "ADD" | "MULTIPLY" | "APPEND" | "LINK" | "SCRIPT";
+            value?: string;
+        };
+        StudioTableV1: {
+            apiFields?: string[];
+            fields?: components["schemas"]["StudioFieldV1"][];
+            indexes?: components["schemas"]["StudioIndexV1"][];
+            label?: string;
+            name?: string;
         };
     };
     responses: never;
@@ -29255,6 +29407,84 @@ export interface operations {
                 };
             };
             /** @description Bounded capacity reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+        };
+    };
+    studioWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StudioRequestV1"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudioResponseV1"];
+                };
+            };
+            /** @description Bad request: a parameter or the body is invalid (code BAD_REQUEST); fieldErrors may name the fields. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Not authenticated, or the session or token is invalid or expired (code UNAUTHENTICATED). Sign in again, or refresh the token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description The user (or the credential's scope) may not do this (code PERMISSION_DENIED). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Not found, or not visible to this user (code NOT_FOUND). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Conflict with the current state, e.g. an edit conflict or an invalid transition (code CONFLICT). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Too many requests (code RATE_LIMITED); retry later. */
             429: {
                 headers: {
                     [name: string]: unknown;

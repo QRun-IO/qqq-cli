@@ -220,7 +220,8 @@ export class HomeScreen implements Screen {
         if (s.extensions.has('alerts')) items.push({ label: 'Notifications', detail: s.status.alerts !== undefined ? `${s.status.alerts} unread` : 'alerts extension', run: () => void s.commands().run('api --list') })
         if (s.extensions.has('collaboration')) items.push({ label: 'My work', detail: this.work.get('mywork') ?? '…' })
         if (s.extensions.has('release-notes')) items.push({ label: "What's new", detail: `release notes ${s.extensions.get('release-notes')?.version ?? ''}`, run: () => void s.commands().run('api --list') })
-        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
+        if (s.extensions.has('studio')) items.push({ label: 'Studio', detail: 'Tables and processes', run: () => void s.commands().run('studio') })
+        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes', 'studio'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
         if (items.length) out.push({ id, title: PANEL_TITLES[id], grid: false, items })
       } else if (id === 'homeApp') {
         const home = this.homeAppName()

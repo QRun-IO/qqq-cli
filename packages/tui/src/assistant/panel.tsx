@@ -285,22 +285,37 @@ export class AssistantPanel {
     }
   }
 
+  /** Drop protected details while retaining the conversation and decision status. */
+  closeReviews(): void {
+    for (const ex of this.exchanges) {
+      for (const entry of Object.values(ex.actionStates ?? {})) {
+        entry.reviewing = false
+        entry.loadingReview = false
+        if (entry.action) delete entry.action.changes
+      }
+    }
+  }
+
   /** Fetches the live status of a pending action (`GET /assistant/actions/{id}`). */
   async refreshPendingAction(exchange: Exchange, actionId: number): Promise<void> {
     const seq = (this.actionRefreshSeq.get(actionId) ?? 0) + 1
     this.actionRefreshSeq.set(actionId, seq)
     const states = (exchange.actionStates ??= {})
     const entry = (states[actionId] ??= {})
+    if (entry.action) delete entry.action.changes
+    entry.loadingReview = entry.reviewing
     try {
       const action = await this.assistant().getAction(actionId)
       if (this.actionRefreshSeq.get(actionId) !== seq) return
-      entry.action = action
+      if (action.id !== actionId) throw new Error('The server returned a different proposal.')
+      entry.action = entry.reviewing ? action : { ...action, changes: undefined }
       entry.error = undefined
     } catch (e) {
       if (this.actionRefreshSeq.get(actionId) !== seq) return
       // ignore 404 on older servers/stubs without the action endpoint
       if (!(e instanceof Error && /404|not found/i.test(e.message))) entry.error = errorText(e)
     }
+    entry.loadingReview = false
     this.store.bump()
   }
 
@@ -310,6 +325,10 @@ export class AssistantPanel {
     const entry = (states[render.actionId] ??= {})
     if (entry.busy) return
     entry.busy = true
+    this.actionRefreshSeq.set(render.actionId, (this.actionRefreshSeq.get(render.actionId) ?? 0) + 1)
+    entry.reviewing = false
+    entry.loadingReview = false
+    if (entry.action) delete entry.action.changes
     entry.error = undefined
     this.store.bump()
     try {
@@ -318,6 +337,7 @@ export class AssistantPanel {
       entry.action = decided
       if (decided.status === 'EXECUTED') {
         this.store.flash(decided.resultSummary || `${render.summary} — done`)
+        if (render.actionKind === 'studio_publish') this.store.reloadMetadata()
         this.store.screen?.refresh?.()
       } else if (decided.status === 'REJECTED') {
         this.store.flash('proposal cancelled; nothing changed')
@@ -774,6 +794,18 @@ export class AssistantPanel {
         if (ex) {
           this.linkCursor = -1
           void this.decideAction(ex, target.render, false)
+        }
+        return
+      }
+      case 'action-review': {
+        const ex = this.exchanges[target.exchangeIndex]
+        if (ex) {
+          const states = (ex.actionStates ??= {})
+          const entry = (states[target.actionId] ??= {})
+          entry.reviewing = !entry.reviewing
+          if (entry.reviewing) void this.refreshPendingAction(ex, target.actionId)
+          else if (entry.action) delete entry.action.changes
+          this.store.bump()
         }
         return
       }

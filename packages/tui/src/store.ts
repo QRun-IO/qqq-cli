@@ -426,6 +426,7 @@ export class AppStore {
 
   /** Closes the panel (the conversation stays for the next open). */
   closeAssistant(): void {
+    this.assistant?.closeReviews()
     this.assistantOpen = false
     if (this.focus === 'assistant') this.focus = 'content'
     this.bump()

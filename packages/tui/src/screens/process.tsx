@@ -3,7 +3,8 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { BACK, adHocControls, FormSession, fetchProcessRecords, dateTimesToUtc, defaultTimeZone, isInstant, utcToLocalInput, ProcessError, checkInputRecords, downloadProcessFile, runProcess, safeFileName, saveDownload, screenToText, stripTags, type FieldMeta, type FieldValues, type ProcessMeta, type ProcessStep, type QueryFilter, type ScreenBlock } from '@qrun-io/qqq-core'
+import { BACK, adHocControls, FormSession, fetchProcessRecords, dateTimesToUtc, defaultTimeZone, isInstant, utcToLocalInput, ProcessError, checkInputRecords, downloadProcessFile, runProcess, safeFileName, saveDownload, screenToText, stripTags, studioText, type FieldMeta, type FieldValues, type ProcessMeta, type ProcessStep, type QueryFilter, type ScreenBlock } from '@qrun-io/qqq-core'
+import { wrap as wrapCells } from '../assistant/model'
 import { saveFile } from '../overlays/files-helpers'
 import { ChoiceOverlay } from '../overlays/basic'
 import { blockLines, tableLines } from '../widgets'
@@ -35,7 +36,7 @@ export interface ProcessOptions {
   values?: FieldValues
 }
 
-type Phase = 'starting' | 'form' | 'review' | 'running' | 'done' | 'error' | 'cancelled'
+type Phase = 'starting' | 'form' | 'review' | 'inspect' | 'running' | 'done' | 'error' | 'cancelled'
 
 /**
  * A process wizard over the kernel's runProcess: each step's form through a FormSession (the
@@ -62,6 +63,9 @@ export class ProcessScreen implements Screen {
   private cancelled = false
   /** The current step's screen (help, HTML, view values, records, widgets, downloads) as text lines, from the kernel. */
   screenLines: string[] = []
+  private viewTop = 0
+  private viewHeight = 1
+  private wrapped?: { width: number; lines: string[] }
   backStep?: string
   /** A scanner-format step: no heading or action bar; Enter in an input submits. */
   scanner = false
@@ -240,6 +244,8 @@ export class ProcessScreen implements Screen {
   /** Turns the kernel's screen blocks into lines (tables aligned, widgets drawn) and notes downloads. */
   showScreen(blocks: ScreenBlock[]): void {
     this.blocks = blocks
+    this.viewTop = 0
+    this.wrapped = undefined
     this.recordsSkip = 0
     this.recordsPage = 0
     this.renderScreen()
@@ -328,6 +334,11 @@ export class ProcessScreen implements Screen {
       const enterSubmits = this.scanner || controls.inputs.some((i) => i.submitOnEnter)
       this.editor = new FormEditor(this.store, session, session.promptOrder(fields.map((f) => f.name)), { bulkEdit: types.includes('BULK_EDIT_FORM'), ...(enterSubmits ? { submitOnEnter: () => this.submit() } : {}) })
       this.phase = 'form'
+    } else if (this.multilineView()) {
+      // A review may precede a separate approval form. Wait for the user to read it.
+      this.phase = 'inspect'
+      this.editor = undefined
+      this.buttons = []
     } else {
       // nothing to ask (a view step that is not the last): continue
       return Promise.resolve({})
@@ -355,6 +366,12 @@ export class ProcessScreen implements Screen {
       this.stepStarted = Date.now()
       pending.resolve({ actionCode: code })
     })
+    if (this.phase === 'inspect') {
+      this.pending = undefined
+      this.phase = 'running'
+      pending.resolve({})
+      return
+    }
     if (this.phase === 'review') {
       this.pending = undefined
       this.phase = 'running'
@@ -410,7 +427,24 @@ export class ProcessScreen implements Screen {
     return { 3: null, 4: this.pending && this.backStep ? 'Back' : null, 6: null, 7: null, 8: null, 5: this.phase === 'done' || this.phase === 'error' || this.phase === 'cancelled' ? 'Re-run' : null }
   }
 
+  private multilineView(): boolean {
+    const block = this.blocks[0]
+    return this.blocks.length === 1 && block?.kind === 'view' && block.pairs.some(pair => pair.value.includes('\n'))
+  }
+
   onKey(key: Key): boolean {
+    if ((this.phase === 'inspect' || this.phase === 'done') && this.multilineView()) {
+      const last = Math.max(0, (this.wrapped?.lines.length ?? 0) - this.viewHeight)
+      switch (key.name) {
+        case 'up': this.viewTop = Math.max(0, this.viewTop - 1); return true
+        case 'down': this.viewTop = Math.min(last, this.viewTop + 1); return true
+        case 'home': this.viewTop = 0; return true
+        case 'end': this.viewTop = last; return true
+        case 'pageup': this.viewTop = Math.max(0, this.viewTop - this.viewHeight); return true
+        case 'pagedown': this.viewTop = Math.min(last, this.viewTop + this.viewHeight); return true
+        case 'return': if (this.phase === 'inspect') { this.submit(); return true } break
+      }
+    }
     if (key.name === 'escape') {
       this.cancel()
       return true
@@ -491,6 +525,22 @@ export class ProcessScreen implements Screen {
     const t = theme()
     const g = glyphs()
     const inner = width - 2
+    if ((this.phase === 'inspect' || this.phase === 'done') && this.multilineView()) {
+      if (this.wrapped?.width !== inner) {
+        const lines = this.screenLines.flatMap(line => wrapCells(studioText(line), Math.max(1, inner - 2)))
+        this.wrapped = { width: inner, lines }
+      }
+      const lines = this.wrapped.lines
+      this.viewHeight = Math.max(1, height - 2)
+      this.viewTop = Math.max(0, Math.min(this.viewTop, lines.length - this.viewHeight))
+      const count = (this.viewTop + 1) + '–' + Math.min(this.viewTop + this.viewHeight, lines.length) + '/' + lines.length
+      const hint = this.phase === 'inspect' ? 'Enter continues · Esc cancels' : 'Enter or Esc closes'
+      return <Panel title={this.title()} width={width} height={height} focused={focused}
+        bottomTitle={count + ' · ↑↓ scroll · ' + hint}>
+        {lines.slice(this.viewTop, this.viewTop + this.viewHeight).map((line, i) =>
+          <text key={i} flexShrink={0} wrapMode="none" fg={t.fg}>{pad(' ' + line, inner)}</text>)}
+      </Panel>
+    }
     const steps = (this.meta?.frontendSteps ?? []) as ProcessStep[]
     const currentIdx = steps.findIndex((s) => s.name === this.step?.name)
     const stepper = steps.map((s, i) => `${i < currentIdx || this.phase === 'done' ? g.check : i === currentIdx ? g.pointer + ' ' : g.uncheck} ${s.label ?? s.name}`).join('   ')

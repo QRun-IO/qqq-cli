@@ -272,6 +272,15 @@
           "printingCommands",
           "printingCommand"
         ]
+      },
+      {
+        "name": "studio",
+        "version": "1.0.0",
+        "description": "QBit Studio",
+        "pathPrefix": "/qbit/studio",
+        "operations": [
+          "studioWorkspace"
+        ]
       }
     ]
   },
@@ -348,6 +357,10 @@
     {
       "description": "Operations of the printing extension.",
       "name": "printing"
+    },
+    {
+      "description": "Operations of the studio extension.",
+      "name": "studio"
     }
   ],
   "paths": {
@@ -28554,6 +28567,117 @@
           "printing"
         ]
       }
+    },
+    "/qqq/v1/qbit/studio/workspace": {
+      "post": {
+        "description": "List available designs. Save with the last revision or zero for new apps. Plan the saved revision, then publish its digest with a unique request UUID. Retry with the same UUID. Archive with the current generation. Recover a prior revision by saving it as a new draft.",
+        "operationId": "studioWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudioRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioResponseV1"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Bad request: a parameter or the body is invalid (code BAD_REQUEST); fieldErrors may name the fields."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Not authenticated, or the session or token is invalid or expired (code UNAUTHENTICATED). Sign in again, or refresh the token."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "The user (or the credential's scope) may not do this (code PERMISSION_DENIED)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Not found, or not visible to this user (code NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Conflict with the current state, e.g. an edit conflict or an invalid transition (code CONFLICT)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Too many requests (code RATE_LIMITED); retry later."
+          }
+        },
+        "security": [
+          {
+            "sessionUuidCookie": [
+              "N/A"
+            ]
+          },
+          {
+            "bearerAuth": [
+              "N/A"
+            ]
+          },
+          {
+            "oauth2": [
+              "openid",
+              "profile",
+              "email"
+            ]
+          }
+        ],
+        "summary": "Build and publish apps",
+        "tags": [
+          "studio"
+        ]
+      }
     }
   },
   "components": {
@@ -47707,6 +47831,477 @@
           "printerId",
           "format"
         ],
+        "type": "object"
+      },
+      "StudioDefinitionV1": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/StudioGrantV1"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "processes": {
+            "items": {
+              "$ref": "#/components/schemas/StudioFlowV1"
+            },
+            "type": "array"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/StudioTableV1"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "StudioDiagramV1": {
+        "properties": {
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/StudioEntityV1"
+            },
+            "type": "array"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/StudioRelationV1"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "StudioDraftV1": {
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/StudioDefinitionV1"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StudioEntityV1": {
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioEventV1": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StudioFieldV1": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "search": {
+            "type": "boolean"
+          },
+          "type": {
+            "enum": [
+              "STRING",
+              "TEXT",
+              "INTEGER",
+              "LONG",
+              "DECIMAL",
+              "BOOLEAN",
+              "DATE",
+              "TIME",
+              "DATE_TIME"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioFlowV1": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "INSERT",
+              "UPDATE"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StudioStepV1"
+            },
+            "type": "array"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioGrantV1": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "USER",
+              "GROUP",
+              "ROLE"
+            ],
+            "type": "string"
+          },
+          "rights": {
+            "items": {
+              "enum": [
+                "READ",
+                "INSERT",
+                "EDIT",
+                "DELETE",
+                "RUN",
+                "DESIGN"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioIndexV1": {
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unique": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "StudioPlanV1": {
+        "properties": {
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "shared": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "StudioRelationV1": {
+        "properties": {
+          "cardinality": {
+            "type": "string"
+          },
+          "child": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "host": {
+            "type": "boolean"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "StudioReleaseV1": {
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StudioRequestV1": {
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "get",
+              "history",
+              "revision",
+              "preview",
+              "save",
+              "plan",
+              "publish",
+              "archive"
+            ],
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/StudioDefinitionV1"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "request": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "StudioResponseV1": {
+        "properties": {
+          "canAskAssistant": {
+            "type": "boolean"
+          },
+          "canAuthorScripts": {
+            "type": "boolean"
+          },
+          "canCreate": {
+            "type": "boolean"
+          },
+          "canPublishShared": {
+            "type": "boolean"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/StudioDefinitionV1"
+          },
+          "diagram": {
+            "$ref": "#/components/schemas/StudioDiagramV1"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/StudioDraftV1"
+          },
+          "drafts": {
+            "items": {
+              "$ref": "#/components/schemas/StudioDraftV1"
+            },
+            "type": "array"
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/StudioEventV1"
+            },
+            "type": "array"
+          },
+          "linkTypes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "parents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/StudioPlanV1"
+          },
+          "readApi": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "release": {
+            "$ref": "#/components/schemas/StudioReleaseV1"
+          },
+          "scripts": {
+            "items": {
+              "$ref": "#/components/schemas/StudioScriptV1"
+            },
+            "type": "array"
+          },
+          "securityKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "StudioScriptV1": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "pin": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioStepV1": {
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "INPUT",
+              "SET",
+              "REQUIRE",
+              "COPY",
+              "ADD",
+              "MULTIPLY",
+              "APPEND",
+              "LINK",
+              "SCRIPT"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StudioTableV1": {
+        "properties": {
+          "apiFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/StudioFieldV1"
+            },
+            "type": "array"
+          },
+          "indexes": {
+            "items": {
+              "$ref": "#/components/schemas/StudioIndexV1"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },

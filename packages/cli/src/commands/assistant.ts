@@ -13,7 +13,7 @@
 
 import type { Command } from 'commander'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
-import { answerDocument, assistantContextFor, describeAssistantConfig, linkTargetKey, markdownText, parseAppHref, parseMarkdown, type AssistantAnswer, type MdInline } from '@qrun-io/qqq-core'
+import { answerDocument, assistantContextFor, describeAssistantConfig, linkTargetKey, markdownText, parseAppHref, parseMarkdown, studioText, type AssistantAnswer, type MdInline } from '@qrun-io/qqq-core'
 import { io, type Context, UsageError } from '../context.js'
 import { positiveInt, type Json } from './shared.js'
 
@@ -110,18 +110,37 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
     })
 
   noun.command('ask <question...>')
-    .description('Ask the assistant (read-only, with your permissions). Streams the answer, then prints its numbers and the records and tables it refers to.')
+    .description('Ask the assistant using your permissions and the conversation’s current mode.')
+    .option('--write', 'request write proposals for this conversation, each requiring separate confirmation')
+    .option('--read-only', 'disable write proposals for this conversation')
     .option('-t, --table <table>', 'ask about a table: sent as the page context, as the web UI does')
     .option('-r, --record <id>', 'with --table: ask about this record')
     .option('-c, --conversation <id>', 'continue a conversation (the id is printed after each answer)')
     .addHelpText('after', '\nExamples:\n  qqq assistant ask "how many customers are there"\n  qqq assistant ask --table order --record 42 "what changed on this order?"\n  qqq assistant ask -c 3 "and how many orders?"\n  qqq assistant ask --json "top 5 customers by orders"')
-    .action(async (words: string[], options: { table?: string; record?: string; conversation?: string }) => {
+    .action(async (words: string[], options: { table?: string; record?: string; conversation?: string; write?: boolean; readOnly?: boolean }) => {
       const c = ctx()
       const question = words.join(' ').trim()
       if (!question) throw new UsageError('give a question')
       if (options.record && !options.table) throw new UsageError('--record needs --table')
-      const conversationId = options.conversation ? positiveInt(options.conversation, '--conversation') : undefined
+      if (options.write && options.readOnly) throw new UsageError('Choose either --write or --read-only.')
+      let conversationId = options.conversation ? positiveInt(options.conversation, '--conversation') : undefined
       const assistant = await c.assistant()
+      if (options.write || options.readOnly) {
+        const config = await assistant.config()
+        if (!config.enabled) throw new UsageError('The Assistant is unavailable.')
+        if (config.features?.autoConfirm) throw new UsageError('This server may confirm actions automatically. The requested mode requires separate confirmation.')
+        if (config.features?.writeMode) {
+          const writeMode = Boolean(options.write)
+          conversationId ??= (await assistant.createConversation({ context: assistantContextFor({ tableName: options.table, recordId: options.record }) })).id
+          const updated = await assistant.updateConversation(conversationId, { writeMode })
+          if (updated.writeMode !== writeMode) throw new UsageError('The requested mode was not confirmed by the server.')
+        } else if (options.readOnly) {
+          throw new UsageError('This server cannot enforce a read-only conversation. No question was sent.')
+        } else if (!config.features?.pendingActions) {
+          throw new UsageError('This server does not advertise confirmation of proposed actions.')
+        }
+        // Assistant 0.1 grants proposal tools per user. Its "writes" flag covers only ordinary record edits.
+      }
       const human = c.format === 'table' || c.format === 'text'
       const renderer = new AnswerRenderer(Math.max(40, io.width() ?? 100))
       let printedAny = false
@@ -157,6 +176,13 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
       }
       if (answer.pendingActions?.length) {
         io.out('\nPending actions\n')
+        for (const action of answer.pendingActions) {
+          if (!action.actionKind?.startsWith('studio_')) continue
+          io.out('Studio review #' + action.actionId + ' · qqq assistant review ' + action.actionId + '\n')
+          for (const change of action.changes) {
+            io.out(studioText('  ' + change.label + ' · ' + (change.value ?? '')) + '\n')
+          }
+        }
         c.print({
           data: answer.pendingActions,
           rows: answer.pendingActions.map((p) => ({
@@ -175,6 +201,29 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
       }
       const seconds = answer.elapsedMs === undefined ? '' : `${(answer.elapsedMs / 1000).toFixed(1)} s, `
       c.note(`(${seconds}conversation ${answer.conversationId}; continue with: qqq assistant ask -c ${answer.conversationId} "...")`)
+    })
+
+  noun.command('review <actionId>')
+    .description('Read a proposed change using your current access. This does not confirm it.')
+    .action(async (rawId: string) => {
+      const c = ctx()
+      const id = positiveInt(rawId, '<actionId>')
+      const action = await (await c.assistant()).getAction(id)
+      if (action.id !== id) throw new UsageError('The server returned a different proposal.')
+      if (c.format !== 'table' && c.format !== 'text') {
+        c.print({ data: action })
+        return
+      }
+      io.out(studioText('#' + id + ' · ' + action.status + ' · ' + action.summary) + '\n')
+      if (action.status !== 'PENDING') return
+      if (!action.changes?.length) {
+        io.out('Details unavailable. Check your access or request a fresh proposal.\n')
+        return
+      }
+      for (const change of action.changes) {
+        io.out(studioText(change.label) + '\n')
+        for (const line of (change.value ?? '').split(/\r?\n/)) io.out(studioText(line) + '\n')
+      }
     })
 
   noun.command('confirm <actionId>')

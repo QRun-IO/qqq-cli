@@ -18,6 +18,7 @@
 
 import {
   answerDocument,
+  studioText,
   fitColumns,
   widgetToBlocks,
   type AssistantAnswer,
@@ -45,6 +46,8 @@ export interface PendingActionState {
   busy?: boolean
   error?: string
   expanded?: boolean
+  reviewing?: boolean
+  loadingReview?: boolean
 }
 
 /** One question and its answer (streaming until `answer.status` leaves RUNNING). */
@@ -112,6 +115,7 @@ export type ChatTarget =
   | { kind: 'link'; label: string; href: string }
   | { kind: 'action-confirm'; exchangeIndex: number; render: AssistantPendingActionRender; label: string }
   | { kind: 'action-cancel'; exchangeIndex: number; render: AssistantPendingActionRender; label: string }
+  | { kind: 'action-review'; exchangeIndex: number; actionId: number; label: string }
   | { kind: 'action-toggle'; exchangeIndex: number; actionId: number; label: string }
   | { kind: 'prompt'; label: string; prompt: string }
   | { kind: 'retry'; exchangeIndex: number; label: string }
@@ -165,7 +169,13 @@ export function describePendingAction(render: AssistantPendingActionRender, acti
   const deletes = render.toolName === 'delete_record' || (isSet && (render.processName ?? '').endsWith(BULK_DELETE_SUFFIX))
   const runsOther = isSet && render.actionKind === 'process_run' && !deletes && !(render.processName ?? '').endsWith(BULK_EDIT_SUFFIX)
   const verb: ActionVerb = deletes ? 'delete' : runsOther ? 'run' : render.toolName === 'create_record' ? 'create' : 'save'
-  const vt = VERB_TEXT[verb]
+  const vt = render.actionKind === 'studio_publish'
+    ? { label: 'Publish', running: 'Publishing…', done: 'Published', notDone: 'Not published', failed: 'Publication failed' }
+    : render.actionKind === 'studio_save_draft'
+      ? { ...VERB_TEXT.save, label: 'Save draft', done: 'Draft saved' }
+      : render.actionKind === 'studio_script'
+        ? { ...VERB_TEXT.run, label: 'Confirm script action', done: 'Script action finished' }
+        : VERB_TEXT[verb]
   const confirmLabel = !isSet ? vt.label : verb === 'run' ? `Run on ${total}` : `${vt.label} ${total}`
   let statusLabel: string
   switch (status) {
@@ -449,7 +459,9 @@ function renderPendingActionCard(
   const action = state?.action
   const records = render.records ?? action?.records ?? []
   const out: ChatLine[] = []
-  const topTitle = ` Proposed: ${render.summary || `${info.confirmLabel} ${render.tableLabel}`} `
+  const isStudio = render.actionKind?.startsWith('studio_')
+  const clean = (text: string) => isStudio ? studioText(text) : text
+  const topTitle = ` Proposed: ${clean(render.summary || `${info.confirmLabel} ${render.tableLabel}`)} `
   const topFill = Math.max(0, width - 2 - cellWidth(topTitle))
   const topText = topFill > 0
     ? `${b.tl}${b.h}${trunc(topTitle, Math.max(1, width - 3))}${b.h.repeat(Math.max(0, topFill - 1))}${b.tr}`
@@ -469,12 +481,24 @@ function renderPendingActionCard(
 
   const statusText = `${info.statusLabel}${action?.resultSummary && info.status !== 'PENDING' && info.status !== 'PREPARING' ? ` · ${action.resultSummary}` : ''}`
   const statusStyle: Seg['style'] = info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'err' : info.status === 'PENDING' || info.status === 'RUNNING' || info.status === 'PREPARING' ? 'warn' : 'dim'
-  pushBoxText(statusText, statusStyle, info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'error' : 'card')
+  const pushStatus = () => pushBoxText(clean(statusText), statusStyle, info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'error' : 'card')
+  if (!isStudio) pushStatus()
 
-  for (const ch of render.changes) {
+  const showReview = isStudio && state?.reviewing && info.status === 'PENDING'
+  if (showReview) {
+    const current = action?.status === 'PENDING' && action.id === render.actionId &&
+      action.toolName === render.actionKind && action.summary === render.summary
+    const detail = current && action.changes?.find(ch => ch.field === 'Review')?.value
+    if (state.loadingReview) pushBoxText('Loading details…', 'dim')
+    else if (detail) {
+      for (const line of detail.split(/\r?\n/)) pushBoxText(clean(line))
+    } else pushBoxText('Details unavailable. Check your access or request a fresh proposal.', 'warn')
+  }
+  const preview = showReview || render.actionKind === 'studio_script' ? [] : render.changes
+  for (const ch of preview) {
     pushBoxSegs([
-      { text: `${ch.label}: `, style: 'dim' },
-      ch.value === null ? { text: '(empty)', style: 'dim' } : { text: ch.value },
+      { text: `${clean(ch.label)}: `, style: 'dim' },
+      ch.value === null ? { text: '(empty)', style: 'dim' } : { text: clean(ch.value) },
     ])
   }
 
@@ -502,6 +526,13 @@ function renderPendingActionCard(
     }
   }
 
+  // Studio reviews can span many screens. Keep the identity of the revision at the decision.
+  if (isStudio) {
+    if (render.summary && (topFill === 0 || out.length > 8)) pushBoxText(clean(render.summary))
+    if (out.length > 8 && info.status === 'PENDING') pushBoxText('PgUp to review the changes', 'dim')
+    pushStatus()
+  }
+
   const errMsg = info.status !== 'EXECUTED' ? state?.error || action?.message : undefined
   if (errMsg) pushBoxText(errMsg, 'err', 'error')
 
@@ -511,6 +542,11 @@ function renderPendingActionCard(
     if (state?.busy) {
       controls.push({ text: '[ Working… ]', style: 'warn' })
     } else {
+      if (isStudio) {
+        const label = showReview ? 'Hide details' : 'Review details'
+        const reviewId = addTarget({ kind: 'action-review', exchangeIndex, actionId: render.actionId, label })
+        controls.push({ text: `[ ${label} ]`, style: 'button', target: reviewId }, { text: '  ' })
+      }
       const confirmId = addTarget({ kind: 'action-confirm', exchangeIndex, render, label: info.confirmLabel })
       const cancelId = addTarget({ kind: 'action-cancel', exchangeIndex, render, label: 'Cancel' })
       controls.push(
