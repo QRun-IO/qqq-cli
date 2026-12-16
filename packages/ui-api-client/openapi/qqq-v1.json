@@ -272,6 +272,15 @@
           "printingCommands",
           "printingCommand"
         ]
+      },
+      {
+        "name": "dashboards",
+        "version": "1.0.0",
+        "description": "My Dashboards",
+        "pathPrefix": "/qbit/dashboards",
+        "operations": [
+          "dashboardsWorkspace"
+        ]
       }
     ]
   },
@@ -348,6 +357,10 @@
     {
       "description": "Operations of the printing extension.",
       "name": "printing"
+    },
+    {
+      "description": "Operations of the dashboards extension.",
+      "name": "dashboards"
     }
   ],
   "paths": {
@@ -28554,6 +28567,117 @@
           "printing"
         ]
       }
+    },
+    "/qqq/v1/qbit/dashboards/workspace": {
+      "post": {
+        "description": "Start with action list and empty state and values. Submit an advertised action with the last state and form values.",
+        "operationId": "dashboardsWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardsRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardsScreenV1"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Bad request: a parameter or the body is invalid (code BAD_REQUEST); fieldErrors may name the fields."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Not authenticated, or the session or token is invalid or expired (code UNAUTHENTICATED). Sign in again, or refresh the token."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "The user (or the credential's scope) may not do this (code PERMISSION_DENIED)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Not found, or not visible to this user (code NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Conflict with the current state, e.g. an edit conflict or an invalid transition (code CONFLICT)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BasicErrorResponseV1"
+                }
+              }
+            },
+            "description": "Too many requests (code RATE_LIMITED); retry later."
+          }
+        },
+        "security": [
+          {
+            "sessionUuidCookie": [
+              "N/A"
+            ]
+          },
+          {
+            "bearerAuth": [
+              "N/A"
+            ]
+          },
+          {
+            "oauth2": [
+              "openid",
+              "profile",
+              "email"
+            ]
+          }
+        ],
+        "summary": "My Dashboards",
+        "tags": [
+          "dashboards"
+        ]
+      }
     }
   },
   "components": {
@@ -47707,6 +47831,156 @@
           "printerId",
           "format"
         ],
+        "type": "object"
+      },
+      "DashboardsActionV1": {
+        "properties": {
+          "confirm": {
+            "type": "string"
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsCardV1": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardsActionV1"
+            },
+            "type": "array"
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsFieldV1": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardsOptionV1"
+            },
+            "type": "array"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsOptionV1": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsRequestV1": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsScreenV1": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardsActionV1"
+            },
+            "type": "array"
+          },
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardsCardV1"
+            },
+            "type": "array"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardsFieldV1"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },

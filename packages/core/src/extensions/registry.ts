@@ -68,6 +68,7 @@ const FACTS: Record<string, Facts> = {
   esb: { label: 'ESB', repository: 'qqq (qqq-esb)', minVersion: '1.1.0' },
   health: { label: 'Health', repository: 'qqq (qqq-middleware-javalin)', minVersion: '1.1.0' },
   alerts: { label: 'Alerts', repository: 'qbit-alerts' },
+  dashboards: { label: 'My Dashboards', repository: 'qbit-dashboards', minVersion: '1.0.0' },
   assistant: { label: 'Assistant', repository: 'qbit-assistant' },
   // qbit-collaboration README: 1.1.0 carries the UI API 1.6.0 error contract and the published
   // presence schemas; it publishes on record:{table}:{pk}, table:{table} and user:{userId}.

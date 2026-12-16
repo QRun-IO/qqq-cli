@@ -1,0 +1,213 @@
+/*
+ * Copyright 2026 QRun.IO, Inc.
+ * Licensed under the Apache License, Version 2.0 (see LICENSE).
+ */
+
+import type { Command } from 'commander'
+import { DashboardSession, dashboardLines, dashboardText, type DashboardScreen } from '@qrun-io/qqq-core'
+import { UsageError, type Context } from '../context.js'
+import { ask } from '../prompt.js'
+
+/** Start at the library even for direct commands. Never manufacture revision state from an id. */
+async function start(c: Context, id?: string): Promise<DashboardSession> {
+  const extensions = await c.extensions()
+  extensions.require('dashboards')
+  const session = new DashboardSession(async json => (await c.call('dashboardsWorkspace', { json })).data as DashboardScreen)
+  await session.step('list')
+  if (id) {
+    await findPage(session, 'next', () => session.actions().some(a => a.id === 'open:' + id))
+    await session.step('open:' + id)
+  }
+  return session
+}
+
+/** Navigate only through advertised continuations, including direct commands for later pages. */
+async function findPage(session: DashboardSession, next: string, found: () => boolean): Promise<void> {
+  const seen = new Set<string>()
+  while (!found() && session.actions().some(a => a.id === next)) {
+    const state = session.screen?.state ?? ''
+    if (seen.has(state) || seen.size >= 2000) throw new UsageError('The dashboard page did not resolve. Narrow the search.')
+    seen.add(state)
+    await session.step(next)
+  }
+}
+
+type PageOptions = { search?: string; page?: string }
+async function page(session: DashboardSession, options: PageOptions, gallery = false): Promise<DashboardScreen> {
+  const target = Number(options.page ?? '1')
+  if (!Number.isSafeInteger(target) || target < 1 || target > 1000) throw new UsageError('Choose a page between 1 and 1000.')
+  if (options.search !== undefined) await session.step(gallery ? 'gallerySearch' : 'search', { query: options.search })
+  for (let i = 1; i < target; i++) await session.step(gallery ? 'galleryNext' : 'next')
+  return session.screen!
+}
+
+function lines(screen: DashboardScreen): string[] {
+  return [screen.title, screen.subtitle, screen.message].filter(Boolean).map(dashboardText).concat(
+    (screen.cards ?? []).flatMap(card => {
+      const id = card.actions?.find(a => /^(open|edit|detail|remove):/.test(a.id ?? ''))?.id
+      return ['', ...dashboardLines(card), ...(id ? ['ID ' + dashboardText(id.slice(id.indexOf(':') + 1))] : [])]
+    }))
+}
+
+function show(c: Context, screen: DashboardScreen): void {
+  c.print({ data: screen, rows: lines(screen).map(line => ({ dashboard: line })), columns: ['dashboard'] })
+}
+
+/** Human operation of all current and future server-advertised forms. */
+async function interactive(c: Context, id?: string): Promise<void> {
+  if (!process.stdin.isTTY) throw new UsageError('Use dashboards list or show without a terminal.')
+  const session = await start(c, id)
+  for (;;) {
+    const screen = session.screen!
+    const menu: Array<{ label: string; run(): Promise<void> }> = []
+    for (const field of screen.fields ?? []) {
+      const key = field.key!
+      const value = session.values[key] ?? ''
+      const label = field.options?.find(o => o.value === value)?.label ?? value
+      menu.push({ label: dashboardText(field.label) + ' = ' + dashboardText(label), async run() {
+        if (field.type === 'choice') {
+          const choices = field.options ?? []
+          const answer = await ask(choices.map((o, i) => (i + 1) + '. ' + dashboardText(o.label)).join('\n') + '\nChoose a value (Enter cancels) > ')
+          const option = choices[Number(answer) - 1]
+          if (option) session.values[key] = option.value ?? ''
+        } else {
+          session.values[key] = await ask(dashboardText(field.label) + ' > ')
+        }
+      } })
+    }
+    for (const section of [screen, ...(screen.cards ?? [])]) {
+      for (const action of section.actions ?? []) {
+        menu.push({ label: (section === screen ? '' : dashboardText(section.title) + ' / ') + dashboardText(action.label), async run() {
+          if (action.confirm && !await c.confirm(dashboardText(action.confirm))) return
+          await session.step(action.id!)
+        } })
+      }
+    }
+    const answer = await ask(['', ...lines(screen), '', ...menu.map((entry, i) => (i + 1) + '. ' + entry.label), 'Choose a number or q to quit > '].join('\n'))
+    if (answer.trim().toLowerCase() === 'q') return
+    const selection = menu[Number(answer) - 1]
+    if (selection) await selection.run()
+  }
+}
+
+export function registerDashboards(noun: Command, ctx: () => Context): void {
+  noun.command('browse [id]').description('Open the interactive library, editor, gallery, sharing and history.').action(async (id?: string) => interactive(ctx(), id))
+  noun.command('list').description('List owned and shared dashboards.')
+    .option('--search <name>').option('--page <number>').action(async (options: PageOptions) => {
+    const c = ctx()
+    show(c, await page(await start(c), options))
+  })
+  noun.command('show <id>').description('Render cards at your current revision.').option('--filter <value>').action(async (id: string, opts: { filter?: string }) => {
+    const c = ctx()
+    const session = await start(c, id)
+    show(c, opts.filter === undefined ? session.screen! : await session.step('filter', { scope: opts.filter }))
+  })
+  noun.command('create <name>').description('Create a private draft.').option('--description <text>').action(async (name: string, opts: { description?: string }) => {
+    const c = ctx()
+    const session = await start(c)
+    await session.step('new')
+    show(c, await session.step('create', opts.description === undefined ? { name } : { name, description: opts.description }))
+  })
+  noun.command('gallery <id>').description('List eligible sources and their keys.')
+    .option('--search <name>').option('--page <number>').action(async (id: string, options: PageOptions) => {
+    const c = ctx()
+    const session = await start(c, id)
+    await session.step('add')
+    const gallery = await page(session, options, true)
+    c.print({ data: gallery, rows: gallery.fields?.[0]?.options?.map(o => ({ source: dashboardText(o.value), label: dashboardText(o.label) })) ?? [], footer: gallery.subtitle })
+  })
+  noun.command('rename <id> <name>').description('Rename the draft.').option('--description <text>').action(async (id: string, name: string, opts: { description?: string }) => {
+    const c = ctx()
+    const session = await start(c, id)
+    await session.step('rename')
+    show(c, await session.step('renameSave', opts.description === undefined ? { name } : { name, description: opts.description }))
+  })
+  for (const verb of ['add', 'edit']) noun.command(verb + ' <id> ' + (verb === 'add' ? '<source>' : '<widget>'))
+    .description('Configure a widget on the draft. Use --preview to check the display first.')
+    .option('--set <key=value...>', 'title, display, category, series, measure, operation, filter, match, binding, section, width, unit, baseline, target, dateField, period, grain, zone, text or destination')
+    .option('--preview').action(async (id: string, source: string, opts: { set?: string[]; preview?: boolean }) => {
+      const c = ctx()
+      const session = await start(c, id)
+      if (verb === 'edit') await session.step('edit:' + source)
+      else if (source === 'layout') {
+        await session.step('add')
+        await session.step('layout')
+      } else {
+        await session.step('add')
+        await findPage(session, 'galleryNext', () => !!session.screen?.fields?.find(f => f.key === 'source')?.options?.some(o => o.value === source))
+        await session.step('choose', { source })
+      }
+      const values = Object.fromEntries((opts.set ?? []).map(pair => {
+        const at = pair.indexOf('=')
+        if (at < 1) throw new UsageError('Expected --set key=value')
+        return [pair.slice(0, at), pair.slice(at + 1)]
+      }))
+      show(c, await session.step(opts.preview ? 'preview' : 'save', values))
+    })
+  noun.command('detail <id> <widget>').description('Show matching rows.').option('--page <number>').option('--filter <value>')
+    .option('--row <label>', 'Limit to a displayed row group.').option('--column <label>', 'Limit to a displayed column group.')
+    .action(async (id: string, widget: string, opts: { page?: string; filter?: string; row?: string; column?: string }) => {
+      const target = Number(opts.page ?? '1')
+      if (!Number.isSafeInteger(target) || target < 1 || target > 10) throw new UsageError('Choose a page between 1 and 10.')
+      const c = ctx()
+      const session = await start(c, id)
+      if (opts.filter !== undefined) await session.step('filter', { scope: opts.filter })
+      const detail = await session.step('detail:' + widget)
+      const selected: Record<string, string> = {}
+      for (const [key, label] of [['rowGroup', opts.row], ['columnGroup', opts.column]] as const) {
+        if (label === undefined) continue
+        const matches = detail.fields?.find(f => f.key === key)?.options?.filter(o => o.value && o.label === label)
+        if (matches?.length !== 1) throw new UsageError('Choose one available row or column label.')
+        selected[key] = matches[0]!.value!
+      }
+      if (Object.keys(selected).length) await session.step('drill', selected)
+      for (let i = 1; i < target; i++) await session.step('records:' + i)
+      show(c, session.screen!)
+    })
+  for (const [verb, description] of Object.entries({
+    duplicate: 'Duplicate a widget.', up: 'Move a widget up.',
+    down: 'Move a widget down.', remove: 'Remove a widget from the draft.', history: 'List revisions.',
+    restore: 'Restore a revision to a new draft.', delete: 'Delete the dashboard, shares and history.',
+  })) {
+    const arg = ['history', 'delete'].includes(verb) ? '' : verb === 'restore' ? ' <revision>' : ' <widget>'
+    noun.command(verb + ' <id>' + arg).description(description).action(async (id: string, key: string) => {
+      const c = ctx()
+      const session = await start(c, id)
+      if (verb === 'restore') await session.step('history')
+      const action = session.actions().find(a => a.id === (arg ? verb + ':' + key : verb))
+      if (!action?.id) throw new UsageError('Action unavailable for this dashboard or widget.')
+      if (!action.confirm || await c.confirm(dashboardText(action.confirm))) show(c, await session.step(action.id))
+    })
+  }
+  noun.command('copy <id> <name>').description('Create a private draft from the accessible widgets.').action(async (id: string, name: string) => {
+    const c = ctx()
+    const session = await start(c, id)
+    const review = await session.step('copy')
+    const save = review.actions?.find(a => a.id?.startsWith('copySave:'))
+    if (save?.id && await c.confirm(dashboardText(review.subtitle) + ' Create copy?')) show(c, await session.step(save.id, { name }))
+  })
+  noun.command('share <id> <user-or-role> <recipient> <access>').description('Grant viewer or editor access to a user or role.').action(async (id: string, kind: string, audience: string, access: string) => {
+    if (!['role', 'user'].includes(kind) || !['viewer', 'editor'].includes(access)) throw new UsageError('Expected user|role and viewer|editor.')
+    const c = ctx()
+    const session = await start(c, id)
+    await session.step('sharing')
+    await session.step('audience:' + kind)
+    await findPage(session, 'recipientNext:' + kind, () =>
+      !!session.screen?.fields?.find(f => f.key === 'audience')?.options?.some(o => o.value === audience))
+    show(c, await session.step('grant:' + kind, { audience, scope: access === 'editor' ? 'READ_WRITE' : 'READ_ONLY' }))
+  })
+  noun.command('revoke <id> <user-or-role> <recipient>').description('Remove a direct user or role grant.').action(async (id: string, kind: string, audience: string) => {
+    const c = ctx()
+    const session = await start(c, id)
+    await session.step('sharing')
+    const action = session.actions().find(a => a.id === 'revoke:' + kind + ':' + audience)
+    if (!action?.id) throw new UsageError('No matching grant.')
+    if (await c.confirm(dashboardText(action.confirm))) show(c, await session.step(action.id))
+  })
+  noun.command('publish <id>').description('Review the latest saved draft and publish it for viewers.').action(async (id: string) => {
+    const c = ctx()
+    const session = await start(c, id)
+    const review = await session.step('review')
+    if (await c.confirm(lines(review).join('\n') + '\nPublish this revision?')) show(c, await session.step('publish'))
+  })
+}

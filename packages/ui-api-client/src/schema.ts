@@ -4100,6 +4100,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/qqq/v1/qbit/dashboards/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * My Dashboards
+         * @description Start with action list and empty state and values. Submit an advertised action with the last state and form values.
+         */
+        post: operations["dashboardsWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -11141,6 +11161,51 @@ export interface components {
             /** @enum {string} */
             format: "PDF" | "ZPL";
             testProfile?: string;
+        };
+        DashboardsActionV1: {
+            confirm?: string;
+            destructive?: boolean;
+            id?: string;
+            label?: string;
+            primary?: boolean;
+        };
+        DashboardsCardV1: {
+            actions?: components["schemas"]["DashboardsActionV1"][];
+            columns?: string[];
+            kind?: string;
+            message?: string;
+            rows?: string[][];
+            subtitle?: string;
+            title?: string;
+            width?: number;
+        };
+        DashboardsFieldV1: {
+            key?: string;
+            label?: string;
+            options?: components["schemas"]["DashboardsOptionV1"][];
+            required?: boolean;
+            type?: string;
+            value?: string;
+        };
+        DashboardsOptionV1: {
+            label?: string;
+            value?: string;
+        };
+        DashboardsRequestV1: {
+            action?: string;
+            state?: string;
+            values?: {
+                [key: string]: string;
+            };
+        };
+        DashboardsScreenV1: {
+            actions?: components["schemas"]["DashboardsActionV1"][];
+            cards?: components["schemas"]["DashboardsCardV1"][];
+            fields?: components["schemas"]["DashboardsFieldV1"][];
+            message?: string;
+            state?: string;
+            subtitle?: string;
+            title?: string;
         };
     };
     responses: never;
@@ -29255,6 +29320,84 @@ export interface operations {
                 };
             };
             /** @description Bounded capacity reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+        };
+    };
+    dashboardsWorkspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardsRequestV1"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardsScreenV1"];
+                };
+            };
+            /** @description Bad request: a parameter or the body is invalid (code BAD_REQUEST); fieldErrors may name the fields. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Not authenticated, or the session or token is invalid or expired (code UNAUTHENTICATED). Sign in again, or refresh the token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description The user (or the credential's scope) may not do this (code PERMISSION_DENIED). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Not found, or not visible to this user (code NOT_FOUND). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Conflict with the current state, e.g. an edit conflict or an invalid transition (code CONFLICT). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BasicErrorResponseV1"];
+                };
+            };
+            /** @description Too many requests (code RATE_LIMITED); retry later. */
             429: {
                 headers: {
                     [name: string]: unknown;

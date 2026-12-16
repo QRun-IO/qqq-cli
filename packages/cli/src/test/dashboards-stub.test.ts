@@ -1,0 +1,92 @@
+/*
+ * Copyright 2026 QRun.IO, Inc.
+ * Licensed under the Apache License, Version 2.0 (see LICENSE).
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { runCli, sandbox } from './harness.js'
+import { startStub, type J } from './stub.js'
+
+test('direct dashboard commands reach a later page without inventing an open action', async () => {
+  const box = sandbox()
+  const stub = await startStub([
+    [/^GET \/version$/, () => ({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })],
+    [/^POST \/qbit\/dashboards\/workspace$/, r => {
+      const { action } = r.json as J
+      if (action === 'list') return { title: 'Library', state: 'first', actions: [{ id: 'next', label: 'Next' }] }
+      if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', actions: [{ id: 'open:z', label: 'Open' }] }] }
+      return { title: 'Later', state: 'ready', actions: [] }
+    }],
+  ])
+  try {
+    const run = (...args: string[]) => runCli(['--server', stub.url, 'dashboards', ...args, '--json'], { ...box.env, QQQ_TOKEN: 'test' })
+    const shown = await run('show', 'z')
+    assert.equal(shown.code, 0, shown.stderr)
+    assert.deepEqual(stub.requests.filter(r => r.json).map(r => (r.json as J).action), ['list', 'next', 'open:z'])
+    assert.equal(JSON.parse((await run('list', '--page', '2')).stdout).state, 'last')
+    assert.notEqual((await run('list', '--page', '0')).code, 0)
+  } finally {
+    await stub.close()
+    box.dispose()
+  }
+})
+
+test('dashboard uses only advertised actions and reviews the current draft before publishing', async () => {
+  const box = sandbox()
+  const stub = await startStub([
+    [/^GET \/version$/, () => ({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })],
+    [/^POST \/qbit\/dashboards\/workspace$/, r => {
+      const { action } = r.json as J
+      const actions = (id: string) => [{ id, label: id }]
+      if (action === 'list') return { title: 'Library', state: 'start', actions: [], cards: [{ title: 'Sales', actions: actions('open:1') }] }
+      if (action === 'open:1') return { title: 'Sales', state: 'draft', actions: actions('review'), cards: [{ title: 'Orders', actions: actions('edit:y') }] }
+      if (action === 'edit:y') return { title: 'Widget', state: 'widget', actions: actions('save'), fields: [{ key: 'title', value: 'Orders' }, { key: 'display', value: 'bar' }] }
+      if (action === 'review') return { title: 'Publish revision 2?', state: 'confirmed', actions: actions('publish') }
+      return { title: 'Sales', state: 'done', actions: [], cards: [{ kind: 'kpi', title: 'Orders', rows: [['42']] }] }
+    }],
+  ])
+  try {
+    const run = (...args: string[]) => runCli(['--server', stub.url, 'dashboards', ...args], { ...box.env, QQQ_TOKEN: 'test' })
+    const result = await run('publish', '1', '--yes', '--json')
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).cards[0].rows[0][0], '42')
+    assert.deepEqual(stub.requests.filter(r => r.json).map(r => r.json), [
+      { action: 'list', state: '', values: {} },
+      { action: 'open:1', state: 'start', values: {} },
+      { action: 'review', state: 'draft', values: {} },
+      { action: 'publish', state: 'confirmed', values: {} },
+    ])
+    const denied = await run('share', '1', 'role', 'ops', 'editor')
+    assert.notEqual(denied.code, 0)
+    assert.equal(stub.requests.some(r => (r.json as J)?.action === 'sharing'), false)
+    const edit = await run('edit', '1', 'y', '--set', 'title=Orders West')
+    assert.equal(edit.code, 0, edit.stderr)
+    assert.deepEqual(stub.requests.at(-1)?.json, { action: 'save', state: 'widget', values: { title: 'Orders West', display: 'bar' } })
+  } finally {
+    await stub.close()
+    box.dispose()
+  }
+})
+
+test('sharing follows authorized recipient pages and keeps the last access revision', async () => {
+  const box = sandbox()
+  const stub = await startStub([
+    [/^GET \/version$/, () => ({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })],
+    [/^POST \/qbit\/dashboards\/workspace$/, r => {
+      const action = String((r.json as J).action)
+      const next: Record<string, string> = { list: 'open:1', 'open:1': 'sharing', sharing: 'audience:user', 'audience:user': 'recipientNext:user', 'recipientNext:user': 'grant:user' }
+      const value = action === 'recipientNext:user' ? 'b' : 'a'
+      return { title: 'Access', state: action, actions: next[action] ? [{ id: next[action] }] : [], fields:
+        action.endsWith(':user') ? [{ key: 'audience', type: 'choice', value, options: [{ value }] }, { key: 'scope', value: 'READ_ONLY' }] : [] }
+    }],
+  ])
+  try {
+    const run = await runCli(['--server', stub.url, 'dashboards', 'share', '1', 'user', 'b', 'editor'], { ...box.env, QQQ_TOKEN: 'test' })
+    assert.equal(run.code, 0, run.stderr)
+    assert.deepEqual(stub.requests.at(-1)?.json, { action: 'grant:user', state: 'recipientNext:user', values: { audience: 'b', scope: 'READ_WRITE' } })
+  } finally {
+    await stub.close()
+    box.dispose()
+  }
+})
