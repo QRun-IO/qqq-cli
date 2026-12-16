@@ -2,17 +2,30 @@
 
 ## What runs today
 
-CircleCI and the qqq-orb were retired on 2026-11-07. CI is the shared Gitea workflow
-[`KofTwentyTwo/ci-workflows` `node.yaml`](https://git.kof22.com/KofTwentyTwo/ci-workflows), called from
-`.gitea/workflows/build.yaml` on every push, Linux only (`node:22-bookworm`):
+CircleCI and the qqq-orb were retired on 2026-11-07.
+[Gitea build](../.gitea/workflows/build.yaml) runs on branch pushes, pull requests,
+weekly and as a prerequisite of the tag workflow. The Linux job uses Node 22.23.4.
 
 1. `npm ci`
 2. `npm run generate`, then `git diff --exit-code` on `schema.ts` and `operations.ts` (generated-code drift)
-3. `npm run build`, `npm test`, `npm run lint`
+3. `npm run build`, `npm test`, `npm run coverage:cache` (100% line coverage of the metadata cache),
+   [`npm run fuzz`](security/fuzzing.md) and `npm run lint`
+4. Install the checksum-verified Linux Bun runtime used for releases, then run
+   `npm run typecheck:tui` and `npm run test:tui -- --coverage`. The TUI suite covers
+   expired sessions, browser approval and delayed responses during sign-in.
 
-Not in CI: publishing (packages, binaries, Homebrew/Scoop updates are release-machine steps in
-`docs/release-runbook.md` until a release workflow is decided), the macOS arm64 and Windows x64 lanes,
-the Prism smoke, the TUI (`npm run test:tui`, `typecheck:tui`, which need Bun) and the platform binaries.
+The pinned [shared workflows](https://git.kof22.com/KofTwentyTwo/ci-workflows)
+check sign-offs, commit conventions, tracked binaries, assurance documentation,
+secrets, dependencies, malicious packages and workflow changes. CodeQL runs
+the security-extended suites for JavaScript, TypeScript and Python. A high
+severity finding or failed analysis blocks the job.
+
+Before enabling these checks on the forge, verify that fork contributions require
+approval, run on isolated runners without secrets and cannot publish. Require the
+build and security checks in branch protection.
+
+Branch pushes skip platform binaries and the Prism smoke. The separate tag workflow builds
+and publishes releases as described in [the release runbook](release-runbook.md).
 
 Everything below describes the retired CircleCI setup and is kept for the record.
 

@@ -19,7 +19,9 @@
     "generate": "npm run generate -w @qrun-io/qqq-ui-api-client && node scripts/gen-operations.mjs",
     "build": "node scripts/gen-changelog.mjs && npm run build -w @qrun-io/qqq-ui-api-client && npm run build -w @qrun-io/qqq-core && npm run build -w @qrun-io/qqq-ui-api-conformance && npm run build -w @qrun-io/qqq-cli",
     "test": "npm test --workspaces --if-present && npm run test:scripts",
-    "test:scripts": "node --test scripts/update-packaging.test.mjs",
+    "fuzz": "node scripts/fuzz.mjs",
+    "coverage:cache": "node --experimental-test-coverage --test-coverage-lines=100 --test-coverage-include=**/metadata/cache.js --test packages/core/dist/test/cache.test.js",
+    "test:scripts": "node --test scripts/update-packaging.test.mjs scripts/release-gates.test.mjs scripts/mock.test.mjs",
     "mock": "prism mock --dynamic --port 4010 packages/ui-api-client/openapi/qqq-v1.json",
     "prepublishOnly": "npm run build",
     "lint": "node scripts/lint.mjs",
@@ -31,13 +33,13 @@
   "devDependencies": {
     "@stoplight/prism-cli": "5.16.0",
     "@types/node": "26.6.6",
+    "postman-collection": "file:./scripts/prism-openapi-only",
     "typescript": "6.0.3",
     "yaml": "2.9.1"
   },
   "overrides": {
-    "postman-collection": {
-      "lodash": "^4.18.1",
-      "uuid": "^11.1.1"
+    "@stoplight/http-spec": {
+      "postman-collection": "$postman-collection"
     }
   }
 }

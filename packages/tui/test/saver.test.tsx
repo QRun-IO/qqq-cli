@@ -14,6 +14,7 @@ import { EventRate, MAX_BACKOFF_MS, TileModel, isAbsent, sparkline, type TileSou
 import { decodeBraille, encodeBraille, mirrorAscii, queryFrame, queryPoseAt, querySize } from '../src/saver/query-art'
 import { readSaverSettings, writeSaverSettings, SAVER_STYLES } from '../src/saver/settings'
 import { compact, countJobs, esbSource, healthSource, jobsSource, presenceSource, type SaverContext } from '../src/saver/sources'
+import { AppStore } from '../src/store'
 import { THEMES } from '../src/theme'
 import { command, isolate, press, startTui, waitFor, type Harness } from './helpers'
 
@@ -737,6 +738,7 @@ describe('in the TUI', () => {
     h = await startTui(100, 30)
   })
   afterAll(() => {
+    h.store.dispose()
     h.setup.renderer.destroy()
   })
 
@@ -782,6 +784,21 @@ describe('in the TUI', () => {
     expect(s.input(80, 24, s.startedAt + 3_600_000).dim).toBe(false)
     expect(s.input(80, 24).burnin).toBe(true)
     await command(h, 'saver dim 10')
+  })
+
+  test('a pending repaint from a disconnected store cannot clear presence for the current session', async () => {
+    const previous = new AppStore({ settings: h.store.settings, quit: () => undefined })
+    const painted = new Promise<void>((resolve) => previous.subscribe(resolve))
+    previous.bump()
+    previous.dispose()
+    const calls: Array<string | undefined> = []
+    setPresenceSource({ get: () => ({ count: 0, people: [] }), subscribe: () => () => undefined, enter: (scope) => { calls.push(scope) } })
+    try {
+      await painted
+      expect(calls).toHaveLength(0)
+    } finally {
+      setPresenceSource(undefined)
+    }
   })
 
   test('the saver keeps the presence lease of the screen under it (others see an idle viewer, not a gone one); waking resyncs', async () => {

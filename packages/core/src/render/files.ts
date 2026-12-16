@@ -25,7 +25,9 @@ export function safeFileName(name: unknown): string {
   if (!raw.trim() || raw === '.' || raw === '..' || /[\u0000-\u001f\u007f]/.test(raw)) {
     throw new UnsafeFileNameError(`unsafe file name from server: ${JSON.stringify(String(name ?? ''))}`)
   }
-  const cleaned = raw.replace(/[<>:"|?*]/g, '_').replace(/[. ]+$/, '')
+  let end = raw.length
+  while (end && (raw[end - 1] === '.' || raw[end - 1] === ' ')) end--
+  const cleaned = raw.slice(0, end).replace(/[<>:"|?*]/g, '_')
   if (!cleaned.trim() || cleaned === '.' || cleaned === '..') {
     throw new UnsafeFileNameError(`unsafe file name from server: ${JSON.stringify(String(name ?? ''))}`)
   }

@@ -19,7 +19,7 @@
  *   starter prompts, thumbs up/down feedback, and access explanation (`F8`).
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   Assistant,
@@ -567,20 +567,32 @@ export class AssistantPanel {
     const bulk = Boolean((this.store.meta?.processes as Record<string, unknown> | undefined)?.storeSavedBulkLoadProfile)
     const policy = assistantAttachmentPolicy(this.config, bulk)
     const name = basename(filePath)
-    let size = 0
+    let bytes: Uint8Array
     try {
-      size = statSync(filePath).size
+      const fd = openSync(filePath, 'r')
+      try {
+        const { size } = fstatSync(fd)
+        const problem = checkAssistantAttachment({ name, size }, policy, this.attachments.length)
+        if (problem) {
+          this.store.flash(problem, 'error')
+          return
+        }
+        // Only read the approved size, even if the file grows during the read.
+        bytes = new Uint8Array(size)
+        let offset = 0
+        while (offset < size) {
+          const count = readSync(fd, bytes, offset, size - offset, null)
+          if (!count) throw new Error('file changed while reading')
+          offset += count
+        }
+      } finally {
+        closeSync(fd)
+      }
     } catch (e) {
       this.store.flash(`Cannot read ${name}: ${errorText(e)}`, 'error')
       return
     }
-    const problem = checkAssistantAttachment({ name, size }, policy, this.attachments.length)
-    if (problem) {
-      this.store.flash(problem, 'error')
-      return
-    }
     try {
-      const bytes = new Uint8Array(readFileSync(filePath))
       const uploaded = await this.assistant().uploadAttachment({ name, bytes })
       this.attachments.push({ uploadRef: uploaded.ref, fileName: uploaded.fileName, sizeBytes: uploaded.sizeBytes, contentType: uploaded.contentType })
       this.store.flash(`attached ${uploaded.fileName} (${formatAttachmentBytes(uploaded.sizeBytes)})`)

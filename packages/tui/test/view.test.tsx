@@ -4,17 +4,18 @@
  */
 
 import { afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { viewerPorts, type ViewerPorts } from '../src/viewer/ports'
+import { openWithDefaultApp } from '../src/viewer/view-file'
 import { writeImageSetting } from '../src/viewer/settings'
 import { command, isolate, press, startTui, waitFor, type Harness } from './helpers'
 
 let h: Harness | undefined
 const real: ViewerPorts = { ...viewerPorts }
 let screens: string[] = []
-let launched: Array<{ command: string; args: string[] }> = []
+let launched: Array<{ command: string; args: string[]; windowsFile?: string }> = []
 let tempRoot = ''
 
 beforeAll(() => isolate())
@@ -28,7 +29,7 @@ beforeEach(() => {
     tempRoot: () => tempRoot,
     terminalSize: () => ({ cols: 80, rows: 24 }),
     fullScreen: async (content: string, after: string) => { screens.push(content, after) },
-    launch: async (command: string, args: string[]) => { launched.push({ command, args }); return { ok: true } },
+    launch: async (command: string, args: string[], windowsFile?: string) => { launched.push({ command, args, windowsFile }); return { ok: true } },
   })
 })
 afterEach(() => {
@@ -37,6 +38,7 @@ afterEach(() => {
   h?.store.dispose()
   h?.setup.renderer.destroy()
   h = undefined
+  rmSync(tempRoot, { recursive: true, force: true })
 })
 
 /** Opens a doc record and views its Content field through the record's actions list. */
@@ -93,15 +95,23 @@ test('a FILE_DOWNLOAD field downloads the file and shows a CSV as columns', asyn
   expect(frame).toContain('─')
 })
 
+test('viewing the same filename twice keeps both private copies intact', async () => {
+  const first = await openWithDefaultApp({ name: 'report.pdf', bytes: Uint8Array.of(1) })
+  const second = await openWithDefaultApp({ name: 'report.pdf', bytes: Uint8Array.of(2) })
+  expect(first.path).not.toBe(second.path)
+  expect([...readFileSync(first.path)]).toEqual([1])
+  expect([...readFileSync(second.path)]).toEqual([2])
+})
+
 test('a PDF goes to the default app through a sanitized temp file', async () => {
   h = await startTui(120, 34)
   await viewDoc(8)
   await waitFor(h, (f) => f.includes('opened doc-8-content'))
   expect(launched).toHaveLength(1)
-  const { command: cmd, args } = launched[0]!
-  expect(cmd.toLowerCase()).toContain('cmd')
-  expect(args.slice(0, 4)).toEqual(['/d', '/c', 'start', ''])
-  const file = args[4]!
+  const { args, windowsFile } = launched[0]!
+  const file = windowsFile!
+  expect(args.join(' ')).not.toContain(file)
+  expect(args.at(-1)).toContain('-LiteralPath $env:QQQ_VIEW_FILE')
   expect(file.startsWith(join(tempRoot, 'qqq-view'))).toBe(true)
   expect(file).toMatch(/doc-8-content_[\d_-]+$/)
   expect(existsSync(file)).toBe(true)
@@ -128,7 +138,7 @@ test('an image in a terminal without graphics goes to the default app, and Image
   await waitFor(h, (f) => f.includes('opened doc-7-content'))
   expect(screens).toEqual([])
   expect(launched).toHaveLength(1)
-  expect(launched[0]!.args[4]).toContain('qqq-view')
+  expect(launched[0]!.windowsFile).toContain('qqq-view')
   expect(h.frame()).toContain('Sixel')
 
   launched = []

@@ -77,7 +77,10 @@ export function activityDir(env: NodeJS.ProcessEnv = process.env): string {
 const WINDOWS_RESERVED_PROFILE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 
 function safeName(profile: string): string {
-  const cleaned = (profile || NO_PROFILE).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_').replace(/[. ]+$/, '') || NO_PROFILE
+  const normalized = (profile || NO_PROFILE).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_')
+  let end = normalized.length
+  while (end && normalized[end - 1] === '.') end--
+  const cleaned = normalized.slice(0, end) || NO_PROFILE
   return WINDOWS_RESERVED_PROFILE.test(cleaned) ? `_${cleaned}` : cleaned
 }
 

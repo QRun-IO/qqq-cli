@@ -12,6 +12,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { callOperation } from '../api/call.js'
 import { writeFileAtomic } from '../session/profiles.js'
 
@@ -97,6 +98,12 @@ export function clearMetaDataCache(server?: string, options: MetaDataCacheOption
   else rmSync(dir, { recursive: true, force: true })
 }
 
+/** Offline fallback must never turn a server's explicit refusal into a successful read. */
+function staleOrThrow<T>(cached: { metaData: T } | undefined, error: unknown): T {
+  if (!cached || (error instanceof UiApiError && (error.status === 401 || error.status === 403))) throw error
+  return cached.metaData
+}
+
 /**
  * The server's metadata: from the cache when fresh (younger than the TTL), else fetched and cached.
  * With `offline`, a stale cache is used rather than the network (for completion, which must be quick).
@@ -115,8 +122,7 @@ export async function getMetaData(server: string, fetchImpl: typeof fetch, optio
     try { writeCachedMetaData(server, metaData, version, options) } catch { /* best-effort cache write */ }
     return metaData
   } catch (error) {
-    if (cached) return cached.metaData
-    throw error
+    return staleOrThrow(cached, error)
   }
 }
 
@@ -159,8 +165,7 @@ export async function getTableMetaData<T = unknown>(server: string, table: strin
     try { writeCachedTableMeta(server, table, metaData, options) } catch { /* best-effort cache write */ }
     return metaData
   } catch (error) {
-    if (cached) return cached.metaData
-    throw error
+    return staleOrThrow(cached, error)
   }
 }
 

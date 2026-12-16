@@ -12,7 +12,8 @@
  * Usage: node scripts/gen-changelog.mjs [--check]
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -39,10 +40,10 @@ export function changelogModuleSource(markdown) {
 export function generateChangelog({ check = false } = {}) {
   const markdown = readFileSync(CHANGELOG_MD, 'utf8')
   const expected = changelogModuleSource(markdown)
-  const existing = existsSync(CHANGELOG_TS) ? readFileSync(CHANGELOG_TS, 'utf8') : undefined
+  const existing = readGeneratedFile(CHANGELOG_TS)
   if (check) return existing === expected
   if (existing !== expected) {
-    writeFileSync(CHANGELOG_TS, expected, 'utf8')
+    writeGeneratedFile(CHANGELOG_TS, expected)
     return true
   }
   return false

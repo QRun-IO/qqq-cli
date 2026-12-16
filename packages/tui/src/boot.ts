@@ -122,7 +122,6 @@ export function boot(options: BootOptions): AppStore {
   const deps: SignInDeps = {
     secrets: secretsFn,
     fetch: options.fetch,
-    timers: options.timers,
     afterConnect: (s) => {
       loadKeyboardPreference(s)
       // the profile in use may carry a brand (Makers4); --brand and QQQ_BRAND still win

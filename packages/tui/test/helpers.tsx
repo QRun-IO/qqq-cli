@@ -50,10 +50,23 @@ export interface Harness {
 }
 
 /** Renders the whole TUI against the fake server and waits for the home screen. */
-export async function startTui(width = 120, height = 36, options: { metaData?: unknown; auth?: FakeAuth; secrets?: () => SecretStore; until?: 'home' | 'signin' } = {}): Promise<Harness> {
+export async function startTui(width = 120, height = 36, options: {
+  metaData?: unknown
+  auth?: FakeAuth
+  secrets?: () => SecretStore
+  until?: 'home' | 'signin'
+  timers?: boolean
+  wrapFetch?: (base: typeof fetch) => typeof fetch
+} = {}): Promise<Harness> {
   const log: FakeLog = { requests: [] }
+  const baseFetch = fakeFetch(log, options.metaData, options.auth)
   // the sign-in tests drive the sign-in screen (--no-splash); the rest go through the splash
-  const store = boot({ args: parseArgs(['--profile', 'fake', ...(options.until === 'signin' ? ['--no-splash'] : [])]), quit: () => undefined, build: 'test', secrets: options.secrets ?? sessionSecrets, fetch: fakeFetch(log, options.metaData, options.auth) })
+  const store = boot({
+    args: parseArgs(['--profile', 'fake', ...(options.until === 'signin' ? ['--no-splash'] : [])]),
+    quit: () => undefined, build: 'test', secrets: options.secrets ?? sessionSecrets,
+    fetch: options.wrapFetch ? options.wrapFetch(baseFetch) : baseFetch,
+    timers: options.timers, session: false, splashMinMs: 0,
+  })
   const setup = await testRender(<App store={store} />, { width, height })
   const h: Harness = { setup, store, log, frame: () => setup.captureCharFrame() }
   store.captureScreen = () => setup.captureCharFrame()

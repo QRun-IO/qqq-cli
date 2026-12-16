@@ -111,6 +111,9 @@ export interface Tab {
 /** At most this many tabs. */
 export const MAX_TABS = 9
 
+// Presence is shared by the renderer. A late repaint from an old session must not release its successor's lease.
+let presenceOwner: AppStore | undefined
+
 export class AppStore {
   /**
    * The tabs: each is its own navigation stack and exactly one is active. `routes` and `screen` are
@@ -165,8 +168,6 @@ export class AppStore {
   lastSettingsCategory?: string
   lastInput = Date.now()
   sidebarFactory?: (store: AppStore) => SidebarLike
-  /** The next connect fetches the metadata again instead of using the cache (a server switch). */
-  refreshMetaOnConnect = false
   /** How to sign in again (profile switch, sign out); set by main. */
   signInDeps?: import('./screens/signin').SignInDeps
   /** Monotonic counter bumped by F5 so ErrorBoundary can recover a crashed screen. */
@@ -365,7 +366,7 @@ export class AppStore {
    * who stepped away from a record) and waking re-syncs.
    */
   private syncPresence(): void {
-    if (this.lock) return
+    if (this.lock || presenceOwner !== this) return
     presenceSource().enter?.(this.screen?.presenceScope?.())
   }
 
@@ -491,18 +492,42 @@ export class AppStore {
     this.open(new ConfirmOverlay(this, text, onYes, onNo))
   }
 
+  /** Requests belong to the sign-in that was current when they started. */
+  authGeneration = 0
+
+  private signingIn(): boolean {
+    return this.tabs.some((tab) => tab.routes.some((r) => r.kind === 'signin' || r.kind === 'splash'))
+  }
+
   /**
    * The server answered 401 mid-use: the sign-in screen opens on top of the current screens and,
    * once signed in again, the screen that was open refreshes (nothing typed in a form is lost).
    */
-  sessionExpired(): void {
-    if (!this.target || !this.signInDeps || this.routes.some((r) => r.kind === 'signin')) return
+  sessionExpired(client: TuiClient, generation: number): void {
+    const current = () => this.client === client && this.authGeneration === generation && this.screen && !this.signingIn()
+    if (!this.target || !this.signInDeps || !current()) return
+    if (process.env.QQQ_TOKEN) {
+      this.flash('QQQ_TOKEN was rejected. Replace or unset it and restart qqq ui.', 'error')
+      return
+    }
     const target = this.target
     const deps = this.signInDeps
     void import('./screens/signin').then(({ SignInScreen }) => {
-      if (this.routes.some((r) => r.kind === 'signin')) return
+      if (!current()) return
       this.push(new SignInScreen(this, deps, target, 'your session expired: sign in again to continue where you were', true))
     })
+  }
+
+  /** Resume background work only after the replacement session has been verified. */
+  onReauthenticated(): void {
+    this.authGeneration++
+    if (!this.liveTimers) return
+    this.loadJobs()
+    if (this.streamAbort) {
+      this.streamAbort.abort()
+      this.streamAbort = undefined
+      this.startStream()
+    }
   }
 
   error(error: unknown): void {
@@ -754,6 +779,7 @@ export class AppStore {
   }
 
   dispose(): void {
+    this.authGeneration++
     this.onDispose?.()
     for (const t of this.timers) clearInterval(t)
     this.timers = []
@@ -761,9 +787,13 @@ export class AppStore {
     this.shiftRowTimer = undefined
     this.clockTimer = undefined
     this.streamAbort?.abort()
+    this.streamAbort = undefined
     this.live.setConnection(undefined)
     this.notifications.reset()
-    setPresenceSource(undefined)
+    if (presenceOwner === this) {
+      presenceOwner = undefined
+      setPresenceSource(undefined)
+    }
     this.printTracker.dispose()
     this.assistant?.dispose()
     for (const t of this.tabs) for (const s of t.routes) s.dispose?.()
@@ -771,8 +801,8 @@ export class AppStore {
 
   // ---- connection ----
 
-  /** Called after a sign-in: loads version and metadata, starts ping, jobs and the realtime stream. */
-  async connect(client: TuiClient, options: { timers?: boolean } = {}): Promise<void> {
+  /** The public version endpoint and a warm cache cannot confirm that a session is valid. */
+  async connect(client: TuiClient): Promise<void> {
     this.client = client
     client.onWrite = (table, pk) => this.noteWrite(table, pk)
     this.status.server = client.server
@@ -781,16 +811,23 @@ export class AppStore {
       this.flash(`connection trouble · retrying (${attempt}/${max})…`)
       this.screen?.loadProgress?.()?.retrying(attempt, max)
     }
-    const refresh = this.refreshMetaOnConnect
-    this.refreshMetaOnConnect = false
-    const [version, meta] = await Promise.all([client.version(), client.metaData(refresh)])
+    const [version, meta] = await Promise.all([client.version(), client.metaData(true)])
+    this.authGeneration++
     this.version = version
     this.extensions.load(version)
     this.setMeta(meta)
+    presenceOwner = this
     setPresenceSource(collaborationPresence(this.extensions.registry, client, this.status.user))
     this.status.apiVersion = version.apiVersion
     this.sidebar = this.sidebarFactory?.(this)
-    if (options.timers) {
+    this.bump()
+  }
+
+  /** Called once the splash or sign-in route has been removed. */
+  startBackgroundWork(): void {
+    const client = this.client
+    if (!client) return
+    if (this.liveTimers) {
       this.startClock()
       const ping = () => client.ping().then((ms) => { this.status.pingMs = ms }).catch(() => { this.status.pingMs = null }).finally(() => this.bump())
       ping()
@@ -808,18 +845,20 @@ export class AppStore {
 
   private loadJobs(): void {
     const client = this.client
-    if (!client) return
+    if (!client || this.signingIn()) return
+    const generation = this.authGeneration
     if (!(this.version?.features ?? []).includes('durableJobs')) {
       this.status.jobs = 'n/a'
       return
     }
     client.data<{ activeCount?: number; jobs?: JobInfo[] }>('listJobs', { query: { scope: 'mine', state: 'active' } })
       .then((r) => {
+        if (generation !== this.authGeneration) return
         this.status.jobs = String(r.activeCount ?? r.jobs?.length ?? 0)
         // a job that left the active list is a notification (the stream may not be there to say so)
         this.notifications.pollJobs(r.jobs ?? [], () => client.data<{ jobs?: JobInfo[] }>('listJobs', { query: { scope: 'mine', state: 'recent' } }).then((x) => x.jobs ?? []))
       })
-      .catch(() => { this.status.jobs = 'n/a' })
+      .catch(() => { if (generation === this.authGeneration) this.status.jobs = 'n/a' })
       .finally(() => this.bump())
   }
 
@@ -839,6 +878,7 @@ export class AppStore {
         this.bump()
         try {
           const credential = this.streamSource ? { cookie: undefined, bearer: undefined } : await currentCredential({ store: storeFor(), target, clientChannel: TUI_CHANNEL })
+          if (abort.signal.aborted) return
           let heartbeat = 30_000
           let last = Date.now()
           const watchdog = setInterval(() => { if (Date.now() - last > heartbeat * 2) inner.abort() }, 5000)
@@ -847,6 +887,7 @@ export class AppStore {
           abort.signal.addEventListener('abort', onAbort, { once: true })
           try {
             for await (const message of this.streamSource ? this.streamSource(inner.signal) : openRealtimeStream({ baseUrl: target.server, clientChannel: TUI_CHANNEL, signal: inner.signal, headers: credential.cookie ? { Cookie: credential.cookie } : undefined, token: () => credential.bearer })) {
+              if (abort.signal.aborted) return
               last = Date.now()
               delay = 1000
               this.status.stream = 'connected'
@@ -1074,6 +1115,7 @@ export interface CommandsLike {
   settings(category?: string): void
   /** The Servers dialog (Ctrl+O). */
   servers(): void
+  reconnect(target: Target): void
   /** Shift+Fn: the Shift bank's key n (keys/shift-bank.ts). */
   shiftKey(n: number): void
   commandLine(initial?: string): void

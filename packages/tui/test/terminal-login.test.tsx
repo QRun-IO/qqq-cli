@@ -4,6 +4,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { writeCachedMetaData } from '@qrun-io/qqq-core'
 import type { SignInScreen } from '../src/screens/signin'
 import type { FakeAuth } from './fake-server'
 import { isolate, memorySecrets, press, startTui, waitFor, type Harness } from './helpers'
@@ -50,6 +51,43 @@ for (const type of ['OAUTH2', 'AUTH_0']) {
     expect(h.log.requests.find((r) => r.path === '/version' && r.cookie)!.cookie).toBe(`sessionUUID=tl-${type}`)
     // the provider was never asked
     expect(h.log.requests.some((r) => r.path === '/manageSession')).toBe(false)
+  })
+}
+
+for (const splash of [true, false]) {
+  test(`a cached startup with an expired session needs exactly one browser approval (splash=${splash})`, async () => {
+    isolate()
+    const secrets = memorySecrets()
+    await secrets().set('fake@http://fake.test', JSON.stringify({ kind: 'session', authType: 'OAUTH2', sessionUUID: 'expired' }))
+    writeCachedMetaData('http://fake.test', { metaDataGeneration: 'previous' }, '1.8.0')
+    const auth = server('OAUTH2', [{ status: 'APPROVED', authType: 'OAUTH2', sessionUUID: 'renewed' }])
+    const metadata: Array<string | null> = []
+    const jobs: Array<string | null> = []
+    h = await startTui(120, 36, {
+      auth, secrets, timers: true, until: splash ? 'home' : 'signin',
+      wrapFetch: (base) => (async (input, init) => {
+        const request = new Request(input, init)
+        const path = new URL(request.url).pathname
+        const cookie = request.headers.get('cookie')
+        if (path.endsWith('/version')) return Response.json({ apiVersion: '1.8.0', features: ['terminalLogin', 'durableJobs'] })
+        if (path.endsWith('/metaData')) {
+          metadata.push(cookie)
+          if (cookie !== 'sessionUUID=renewed') return Response.json({ message: 'expired' }, { status: 401 })
+        }
+        if (path.endsWith('/jobs')) {
+          jobs.push(cookie)
+          return Response.json({ activeCount: 2 })
+        }
+        return base(request)
+      }) as typeof fetch,
+    })
+    const { store } = h
+    await waitFor(h, () => store.screen?.kind === 'home')
+    expect(metadata).toEqual(['sessionUUID=expired', 'sessionUUID=renewed'])
+    expect(auth.terminalLogin?.starts).toHaveLength(1)
+    expect(jobs).toEqual(['sessionUUID=renewed', 'sessionUUID=renewed'])
+    expect(store.status.jobs).toBe('2')
+    expect(store.routes.map((r) => r.kind)).toEqual(['home'])
   })
 }
 

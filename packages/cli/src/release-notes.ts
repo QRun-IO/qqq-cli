@@ -11,7 +11,7 @@
 
 import { BUNDLED_CHANGELOG } from './changelog-data.js'
 import type { UpdateStatus } from './updates.js'
-import { compareSemver } from './updates.js'
+import { compareSemver, parseSemver } from './updates.js'
 
 export interface ReleaseSection {
   heading: string
@@ -172,7 +172,8 @@ export function bundledReleaseNotes(): ReleaseEntry[] {
 export function combinedReleaseNotes(update?: UpdateStatus): ReleaseEntry[] {
   const local = bundledReleaseNotes()
   if (!update?.updateAvailable || !update.latest) return local
-  const alreadyIncluded = local.some((r) => compareSemver(r.version, update.latest) >= 0)
+  // A populated Unreleased section is a heading, not a newer version.
+  const alreadyIncluded = local.some((r) => parseSemver(r.version) && compareSemver(r.version, update.latest) >= 0)
   if (alreadyIncluded) return local
   return [
     parseRemoteRelease(update.latest, update.releaseNotes, { date: update.publishedAt, url: update.releaseUrl }),

@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeAll, expect, test } from 'bun:test'
+import { upsertProfile } from '@qrun-io/qqq-core'
 import type { FakeAuth } from './fake-server'
 import { command, isolate, memorySecrets, press, startTui, waitFor, type Harness } from './helpers'
 
@@ -207,4 +208,147 @@ test('a contradictory logout status is a server logout failure; with QQQ_TOKEN s
   } finally {
     delete process.env.QQQ_TOKEN
   }
+})
+
+test('a rejected QQQ_TOKEN does not launch a login that cannot replace the override', async () => {
+  isolate()
+  process.env.QQQ_TOKEN = 'synthetic-override'
+  try {
+    h = await startTui(120, 36, {
+      auth: { type: 'MOCK', sessions: new Set() }, secrets: memorySecrets(), until: 'signin',
+      wrapFetch: (base) => (async (input, init) => {
+        const request = new Request(input, init)
+        if (new URL(request.url).pathname.endsWith('/metaData')) return Response.json({}, { status: 401 })
+        return base(request)
+      }) as typeof fetch,
+    })
+    await waitFor(h, (x) => x.includes('QQQ_TOKEN was rejected'))
+    expect(h.log.requests.some((r) => r.path === '/manageSession')).toBe(false)
+  } finally {
+    delete process.env.QQQ_TOKEN
+  }
+})
+
+test('a token rejected mid-use explains the override and does not prompt for a password', async () => {
+  isolate()
+  process.env.QQQ_TOKEN = 'synthetic-override'
+  try {
+    const auth: FakeAuth = { type: 'TABLE_BASED', sessions: new Set() }
+    h = await startTui(120, 36, { auth, secrets: memorySecrets() })
+    const { store } = h
+    auth.expire = true
+    await command(h, 'table query person')
+    await waitFor(h, () => Boolean(store.flashText?.text.includes('QQQ_TOKEN was rejected')))
+    expect(store.routes.some((r) => r.kind === 'signin')).toBe(false)
+  } finally {
+    delete process.env.QQQ_TOKEN
+  }
+})
+
+test('choosing a different profile after cancelling reauthentication opens its Home instead of resuming the old table', async () => {
+  isolate()
+  upsertProfile('other', { server: 'http://other.test' })
+  const auth: FakeAuth = { type: 'TABLE_BASED', sessions: new Set() }
+  h = await startTui(120, 36, { auth })
+  const { store } = h
+  await command(h, 'table query person')
+  await waitFor(h, (x) => x.includes('records'))
+  auth.expire = true
+  await key('r')
+  await waitFor(h, (x) => x.includes('Sign in to Fake Corp'))
+  await press(h, () => h?.setup.mockInput.pressEscape())
+  await waitFor(h, (x) => x.includes('sign-in cancelled'))
+  await down()
+  await enter()
+  await waitFor(h, () => store.screen?.kind === 'home')
+  expect(store.client?.server).toBe('http://other.test')
+  expect(store.routes.map((r) => r.kind)).toEqual(['home'])
+})
+
+test('a late jobs 401 cannot replace the resumed table or its new job count, but the next expiry still prompts', async () => {
+  isolate()
+  const auth: FakeAuth = { type: 'TABLE_BASED', users: { pat: 'secret' }, sessions: new Set(['old']) }
+  const secrets = memorySecrets()
+  await secrets().set('fake@http://fake.test', JSON.stringify({ kind: 'session', authType: auth.type, sessionUUID: 'old' }))
+  const delayed = Promise.withResolvers<Response>()
+  const jobs: Array<string | null> = []
+  const streams: AbortSignal[] = []
+  h = await startTui(120, 36, {
+    auth, secrets, timers: true,
+    wrapFetch: (base) => (async (input, init) => {
+      const request = new Request(input, init)
+      const path = new URL(request.url).pathname
+      if (path.endsWith('/version')) return Response.json({ apiVersion: '1.8.0', features: ['durableJobs'] })
+      if (path.endsWith('/jobs')) {
+        const cookie = request.headers.get('cookie')
+        jobs.push(cookie)
+        if (jobs.length === 1) return delayed.promise
+        if (auth.sessions.has('old') && cookie === 'sessionUUID=old') return Response.json({ activeCount: 1 })
+        return cookie === 'sessionUUID=s-1' ? Response.json({ activeCount: 3 }) : Response.json({}, { status: 401 })
+      }
+      return base(request)
+    }) as typeof fetch,
+  })
+  const { store, log } = h
+  store.streamSource = async function* (signal) {
+    streams.push(signal)
+    yield { event: 'hello', data: { connectionId: String(streams.length) } }
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+  }
+  store.startStream()
+  await command(h, 'table query person')
+  await waitFor(h, (x) => x.includes('records'))
+  const table = store.screen
+  // The footer polls jobs and Home loads its own work panel.
+  expect(jobs).toEqual(['sessionUUID=old', 'sessionUUID=old'])
+  auth.expire = true
+  await key('r')
+  await waitFor(h, (x) => x.includes('Sign in to Fake Corp'))
+  expect(store.routes.map((r) => r.kind)).toEqual(['home', 'table', 'signin'])
+  await type('pat')
+  await enter()
+  await type('secret')
+  await enter()
+  await waitFor(h, (x) => x.includes('signed in again') && store.screen === table)
+  expect(log.requests.filter((r) => r.path === '/table/person/query').at(-1)?.cookie).toBe('sessionUUID=s-1')
+  expect(jobs).toEqual(['sessionUUID=old', 'sessionUUID=old', 'sessionUUID=s-1'])
+  expect(streams.map((s) => s.aborted)).toEqual([true, false])
+  expect(store.status.jobs).toBe('3')
+
+  // Complete the old poll after the replacement poll, then drive another full request and render.
+  delayed.resolve(Response.json({ message: 'expired' }, { status: 401 }))
+  await key('r')
+  await waitFor(h, (x) => x.includes('records'))
+  expect(store.screen).toBe(table)
+  expect(store.status.jobs).toBe('3')
+  auth.expire = true
+  await key('r')
+  await waitFor(h, (x) => x.includes('Sign in to Fake Corp'))
+  expect(store.routes.map((r) => r.kind)).toEqual(['home', 'table', 'signin'])
+})
+
+test('a refused replacement session stays on one prompt without announcing success or retrying automatically', async () => {
+  isolate()
+  const auth: FakeAuth = { type: 'MOCK', sessions: new Set(['old']) }
+  const secrets = memorySecrets()
+  await secrets().set('fake@http://fake.test', JSON.stringify({ kind: 'session', authType: auth.type, sessionUUID: 'old' }))
+  h = await startTui(120, 36, {
+    auth, secrets,
+    wrapFetch: (base) => (async (input, init) => {
+      const request = new Request(input, init)
+      if (new URL(request.url).pathname.endsWith('/metaData') && request.headers.get('cookie') !== 'sessionUUID=old') {
+        return Response.json({ message: 'Session refused' }, { status: 401 })
+      }
+      return base(request)
+    }) as typeof fetch,
+  })
+  await command(h, 'table query person')
+  await waitFor(h, (x) => x.includes('records'))
+  auth.expire = true
+  await key('r')
+  const { store, log } = h
+  await waitFor(h, () => log.requests.some((r) => r.path === '/manageSession'))
+  expect(store.routes.map((r) => r.kind)).toEqual(['home', 'table', 'signin'])
+  expect(store.flashText?.text).not.toBe('signed in again')
+  expect(log.requests.filter((r) => r.path === '/manageSession')).toHaveLength(1)
 })

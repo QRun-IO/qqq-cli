@@ -21,7 +21,6 @@ export interface SignInDeps {
   fetch?: typeof fetch
   /** Runs after the home screen is shown (the route given on the command line). */
   afterConnect?: (store: AppStore) => void
-  timers?: boolean
   /** Boot steps as they happen (the splash's status line): connecting, loading metadata. */
   progress?: (text: string) => void
   /** Awaited once connected, before Home replaces the screens (the splash's minimum display time). */
@@ -34,10 +33,14 @@ export async function connect(store: AppStore, target: Target, deps: SignInDeps)
   const login = await readLogin(store_, target)
   if (!login && !process.env.QQQ_TOKEN) throw new NeedsSignIn()
   const signedIn = loginFetch({ store: store_, target, clientChannel: TUI_CHANNEL, fetch: deps.fetch })
-  // a 401 after the sign-in was refreshed (or for a session) means it expired: sign in again in place
+  // Startup handles its own failures. Only a request from the current session can prompt mid-use.
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const generation = store.authGeneration
     const response = await signedIn(input, init)
-    if (response.status === 401 && store.screen && !/manageSession|\/logout$/.test(String(input instanceof Request ? input.url : input))) store.sessionExpired()
+    if (response.status === 401) {
+      const path = new URL(input instanceof Request ? input.url : input, target.server).pathname
+      if (!/\/(manageSession|logout)$/.test(path)) store.sessionExpired(client, generation)
+    }
     return response
   }) as typeof fetch
   const client = new TuiClient({ server: target.server, fetch: fetchImpl })
@@ -62,10 +65,13 @@ export async function connect(store: AppStore, target: Target, deps: SignInDeps)
   }
   try {
     deps.progress?.('loading metadata…')
-    await store.connect(client, { timers: deps.timers })
+    await store.connect(client)
     deps.progress?.(`loaded metadata (${Object.keys(store.meta?.tables ?? {}).length} tables)`)
   } catch (e) {
-    if (e instanceof UiApiError && (e.status === 401 || e.status === 403)) throw new NeedsSignIn('your sign-in expired; sign in again')
+    if (e instanceof UiApiError && (e.status === 401 || e.status === 403)) {
+      if (process.env.QQQ_TOKEN) throw new Error('QQQ_TOKEN was rejected. Replace or unset it and restart qqq ui.')
+      throw new NeedsSignIn('your sign-in expired; sign in again')
+    }
     throw e
   }
   try {
@@ -77,6 +83,7 @@ export async function connect(store: AppStore, target: Target, deps: SignInDeps)
   history.record(store, { kind: 'auth', summary: `Signed in to ${target.server}${store.status.user ? ` as ${store.status.user}` : ''} (${store.status.auth})` })
   await deps.beforeHome?.()
   while (store.routes.length) store.routes.pop()?.dispose?.()
+  store.startBackgroundWork()
   store.push(new HomeScreen(store))
   deps.afterConnect?.(store)
 }
@@ -160,9 +167,22 @@ export class SignInScreen implements Screen {
     this.status = `connecting to ${target.server}…`
     this.store.bump()
     if (this.resumeMode) {
-      this.signIn(target).then(() => {
-        const i = this.store.routes.indexOf(this)
-        if (i >= 0) this.store.routes.splice(i, 1)
+      if (target.name !== this.initial?.name || target.server !== this.initial.server) {
+        this.store.commands().reconnect(target)
+        return
+      }
+      const client = this.store.client
+      const routes = this.store.routes
+      void this.signIn(target).then(async () => {
+        if (!client || client !== this.store.client || !routes.includes(this)) return
+        // Approval alone does not prove we can read with the credential now in the keyring.
+        const meta = await client.metaData(true)
+        const i = routes.indexOf(this)
+        if (i < 0 || client !== this.store.client) return
+        client.clearCaches()
+        this.store.setMeta(meta)
+        routes.splice(i, 1)
+        this.store.onReauthenticated()
         this.store.screen?.refresh?.()
         this.store.flash('signed in again')
       }).catch((e) => {

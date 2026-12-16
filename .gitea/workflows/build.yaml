@@ -1,17 +1,93 @@
 name: build
 on:
+  workflow_call:
   push:
     branches: ['**']
+  pull_request:
+  schedule:
+    - cron: '17 4 * * 1'
+permissions:
+  contents: read
 jobs:
-  node:
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/node.yaml@v1
+  gates:
+    if: github.event_name != 'schedule'
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/pr-gates.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
     with:
-      node-version: '22'
-      # The TUI (packages/tui) is not an npm workspace and needs Bun; build and test cover the four
-      # Node workspaces only, as the old CI did.
-      commands: |
-        npm run generate
-        git diff --exit-code -- packages/ui-api-client/src/schema.ts packages/core/src/api/operations.ts
-        npm run build
-        npm test
-        npm run lint
+      assurance: true
+  security:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+    with:
+      # The pinned workflow's label loop exits nonzero on an empty last line.
+      runner-labels: |-
+        qqq-macos-arm64
+        qqq-windows-vm6218
+  node:
+    runs-on: container-build
+    timeout-minutes: 40
+    container:
+      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
+      volumes:
+        - /var/lib/gitea-job-workspace:${{ github.workspace }}
+    env:
+      HOME: /tmp
+      CI: 'true'
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Build and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          npm ci
+          npm run generate
+          git diff --exit-code -- packages/ui-api-client/src/schema.ts packages/core/src/api/operations.ts
+          npm run build
+          npm test
+          npm run coverage:cache
+          npm run fuzz
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            node scripts/fuzz.mjs --seed="$(date -u +%Y%m%d)" --iterations=20000
+          fi
+          npm run lint
+          # Match the checksum-verified Linux runtime in release.yaml. The TUI is outside npm workspaces.
+          bun_dir=$(mktemp -d)
+          curl -fsSLo "$bun_dir/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip
+          echo "e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76  $bun_dir/bun.zip" | sha256sum -c -
+          python3 -m zipfile -e "$bun_dir/bun.zip" "$bun_dir"
+          chmod +x "$bun_dir/bun-linux-x64-baseline/bun"
+          export PATH="$bun_dir/bun-linux-x64-baseline:$PATH"
+          npm run typecheck:tui
+          npm run test:tui -- --coverage
+  codeql:
+    runs-on: container-build
+    timeout-minutes: 60
+    container:
+      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
+      volumes:
+        - /var/lib/gitea-job-workspace:${{ github.workspace }}
+    env:
+      HOME: /tmp
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Analyze JavaScript, TypeScript and Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /tmp
+          curl --retry 3 -fsSLo bundle.tar.gz https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.gz
+          echo '3305b7323394d5a0e31b1804bdb6869ecb79417d14b8a7d1ae66e5fdc347ff60  bundle.tar.gz' | sha256sum -c -
+          tar -xzf bundle.tar.gz
+          export PATH="/tmp/codeql:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          for lang in javascript python; do
+            codeql database create "/tmp/db-$lang" --language="$lang" --build-mode=none
+            # Auto-detection on busy runners has left the evaluator with only 673 MiB of heap.
+            codeql database analyze "/tmp/db-$lang" "codeql/$lang-queries:codeql-suites/$lang-security-extended.qls" \
+              --ram=4096 --threads=1 \
+              --format=sarifv2.1.0 --output="/tmp/$lang.sarif"
+            node scripts/check-codeql.mjs "/tmp/$lang.sarif"
+          done
