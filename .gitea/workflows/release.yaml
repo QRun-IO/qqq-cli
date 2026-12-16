@@ -44,6 +44,7 @@ jobs:
       - uses: builtin:checkout
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check the tag
         id: plan
@@ -120,6 +121,8 @@ jobs:
       sums: ${{ steps.attach.outputs.sums }}
     steps:
       - uses: builtin:checkout
+        with:
+          persist-credentials: false
 
       - name: Install Node.js and Bun
         shell: bash
@@ -179,6 +182,8 @@ jobs:
       sums: ${{ steps.attach.outputs.sums }}
     steps:
       - uses: builtin:checkout
+        with:
+          persist-credentials: false
 
       - name: Install Node.js and Bun
         shell: pwsh
@@ -254,6 +259,8 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
       - uses: builtin:checkout
+        with:
+          persist-credentials: false
 
       - name: SHA256SUMS
         shell: bash
