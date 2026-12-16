@@ -5,6 +5,15 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-16
+
+This patch updates `@qrun-io/qqq-cli` to 1.3.1 and `@qrun-io/qqq-core` to 1.2.1.
+
+### Fixed
+
+- `qqq ui` verifies stored and renewed sessions before opening Home or resuming work. Late responses from an expired session can no longer reopen sign-in or overwrite the new job count. The metadata cache now propagates HTTP 401 and 403 responses for both application and table definitions.
+- A rejected replacement token keeps sign-in open. Switching profiles during recovery opens the selected profile's Home. A delayed repaint from a previous session no longer interrupts presence updates.
+
 ## [1.3.0] - 2026-12-13
 
 Minor release bringing full `qbit-assistant` parity to `qqq ui` and `qqq assistant` (write mode, inline pending-action confirmation cards, conversations switcher, stream resume, server-side cancel, structured renders, attachments, feedback, and access explanation) alongside cross-surface authentication and logout hardening. Packages: `@qrun-io/qqq-cli` 1.3.0, `@qrun-io/qqq-core` 1.2.0, `@qrun-io/qqq-ui-api-client` 1.8.2 (with unchanged `@qrun-io/qqq-ui-api-conformance` 1.6.1), all five platform binaries and `SHA256SUMS` on the Gitea release, plus Homebrew tap and Scoop bucket updates.

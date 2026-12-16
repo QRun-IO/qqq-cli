@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "badge": {
+    "applicability": "required",
+    "reason": "Public Apache-2.0 Product repository distributed as binaries and npm packages.",
+    "projectUrl": null,
+    "evidence": "docs/security/best-practices.md"
+  },
+  "fuzzing": {
+    "applicability": "required",
+    "reason": "The CLI processes untrusted event streams and URLs in server responses.",
+    "targets": [
+      "packages/ui-api-client/src/realtime.ts",
+      "packages/ui-api-client/src/redact.ts",
+      "scripts/fuzz.mjs"
+    ],
+    "command": "npm run fuzz",
+    "workflow": ".gitea/workflows/build.yaml",
+    "evidence": "docs/security/fuzzing.md"
+  }
+}

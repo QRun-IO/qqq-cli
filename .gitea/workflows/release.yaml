@@ -19,100 +19,47 @@ permissions:
 env:
   NODE_VERSION: 22.23.4
   BUN_VERSION: 1.4.4
-  BUN_LINUX_SHA256: e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76     # bun-linux-x64-baseline.zip
   BUN_DARWIN_SHA256: c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510    # bun-darwin-aarch64.zip
   BUN_WINDOWS_SHA256: 0f20ce6674d4f2dbcc8c5d59fdf99f7ba45f8c3b367e0f5781cbfa30a1c78d99   # bun-windows-x64-baseline.zip
 
 jobs:
+  checks:
+    uses: ./.gitea/workflows/build.yaml
   linux:
+    needs: checks
     permissions:
       contents: write
-    runs-on: container-build
-    timeout-minutes: 60
-    container:
-      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
-      volumes:
-        - /var/lib/gitea-job-workspace:${{ github.workspace }}
-    env:
-      HOME: /tmp
-      CI: 'true'
-    outputs:
-      release-id: ${{ steps.draft.outputs.id }}
-      version: ${{ steps.plan.outputs.version }}
-      sums: ${{ steps.draft.outputs.sums }}
-    steps:
-      - uses: builtin:checkout
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check the tag
-        id: plan
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          version=$(node -p 'require("./packages/cli/package.json").version')
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "$TAG is not a release tag"; exit 1; }
-          [[ $TAG == "v$version" ]] || { echo "Tag $TAG does not match packages/cli/package.json $version"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install Bun
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/bun && cd /tmp/bun
-          curl -fsSLo bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-baseline.zip"
-          echo "$BUN_LINUX_SHA256  bun.zip" | sha256sum -c -
-          python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(".")' bun.zip
-          chmod +x bun-linux-x64-baseline/bun && echo /tmp/bun/bun-linux-x64-baseline >> "$GITHUB_PATH"
-
-      - name: Release gate (scripts/release.mjs)
-        # npm ci, generate drift, build, readiness (final versions), test, lint, TUI tests and type check, pack dry runs
-        run: node scripts/release.mjs --skip-binaries
-
-      - name: Linux and darwin-x64 binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64,darwin-x64
-          scripts/verify-binary.sh dist/qqq-linux-x64
-
-      - name: Draft Gitea release
-        id: draft
-        shell: bash
-        env:
-          TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
-          auth="Authorization: token $TOKEN"
-          if curl -fsS -o /dev/null -H "$auth" "$api/releases/tags/$TAG" 2>/dev/null; then
-            echo "A release for $TAG already exists; a version is released once"; exit 1
-          fi
-          if [[ -f docs/release-notes/$VERSION.md ]]; then notes=$(cat "docs/release-notes/$VERSION.md"); else
-            notes=$(awk -v v="[$VERSION]" '/^## / { if (found) exit; if (index($0, "## " v) == 1) { found = 1; next } } found { print }' CHANGELOG.md)
-          fi
-          [[ -n ${notes//[[:space:]]/} ]] || notes="qqq $VERSION"
-          body=$(NOTES="$notes" node -e 'process.stdout.write(JSON.stringify({ tag_name: process.env.TAG,
-            name: `qqq ${process.env.VERSION}`, body: process.env.NOTES, draft: true, prerelease: process.env.VERSION.includes("-") }))')
-          id=$(curl -fsS -X POST -H "$auth" -H 'Content-Type: application/json' -d "$body" "$api/releases" |
-            node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).id))')
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "sums=$(cd dist && sha256sum qqq-* | tr '\n' ';')" >> "$GITHUB_OUTPUT"
-          for f in dist/qqq-*; do
-            curl -fsS -o /dev/null -X POST -H "$auth" -F "attachment=@$f" "$api/releases/$id/assets?name=$(basename "$f")"
-            echo "Attached $(basename "$f") to draft release $id"
-          done
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-node.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+    with:
+      node-version: '22.23.4'
+      version-file: packages/cli/package.json
+      commands: |
+        bun_dir=$(mktemp -d)
+        curl -fsSLo "$bun_dir/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip
+        echo "e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76  $bun_dir/bun.zip" | sha256sum -c -
+        python3 -m zipfile -e "$bun_dir/bun.zip" "$bun_dir"
+        chmod +x "$bun_dir/bun-linux-x64-baseline/bun"
+        export PATH="$bun_dir/bun-linux-x64-baseline:$PATH"
+        node scripts/release.mjs --skip-install --skip-binaries
+        node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64,darwin-x64
+        scripts/verify-binary.sh dist/qqq-linux-x64
+      packages: |
+        packages/ui-api-client
+        packages/core
+        packages/conformance
+        packages/cli
+      release-files: |
+        dist/qqq-linux-x64
+        dist/qqq-linux-arm64
+        dist/qqq-darwin-x64
+      publish-release: false
+      # Unchanged workspace versions are immutable. The final job publishes just the new ones.
+      publish-npm: false
 
   macos:
+    needs: linux
     permissions:
       contents: write
-    needs: linux
     runs-on: qqq-macos-arm64
     timeout-minutes: 45
     env:
@@ -157,13 +104,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ needs.linux.outputs.release-id }}
-        run: |
-          set -euo pipefail
-          curl -fsS -o /dev/null -X POST -H "Authorization: token $TOKEN" -F "attachment=@dist/qqq-darwin-arm64" \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=qqq-darwin-arm64"
-          echo "Attached qqq-darwin-arm64"
-          echo "sums=$(cd dist && shasum -a 256 qqq-darwin-arm64 | tr '\n' ';')" >> "$GITHUB_OUTPUT"
+        run: node scripts/release-assets.mjs qqq-darwin-arm64
 
       - name: Remove the tools
         if: always()
@@ -171,9 +112,9 @@ jobs:
         run: if [[ -n ${TOOLS_DIR:-} ]]; then rm -rf "$TOOLS_DIR"; fi
 
   windows:
+    needs: linux
     permissions:
       contents: write
-    needs: linux
     runs-on: qqq-windows-vm6218
     timeout-minutes: 45
     env:
@@ -226,14 +167,7 @@ jobs:
         shell: pwsh
         env:
           TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ needs.linux.outputs.release-id }}
-        run: |
-          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
-          curl.exe -fsS -o NUL -X POST -H "Authorization: token $env:TOKEN" -F "attachment=@dist/qqq-windows-x64.exe" `
-            "$env:GITHUB_SERVER_URL/api/v1/repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID/assets?name=qqq-windows-x64.exe"
-          Write-Output "Attached qqq-windows-x64.exe"
-          $hash = (Get-FileHash dist\qqq-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sums=$hash  qqq-windows-x64.exe;`n", [Text.UTF8Encoding]::new($false))
+        run: node scripts/release-assets.mjs qqq-windows-x64.exe
 
       - name: Remove the tools
         if: always()
@@ -241,9 +175,9 @@ jobs:
         run: if ($env:TOOLS_DIR) { Remove-Item -Recurse -Force $env:TOOLS_DIR -ErrorAction SilentlyContinue }
 
   publish:
+    needs: [linux, macos, windows]
     permissions:
       contents: write
-    needs: [linux, macos, windows]
     runs-on: container-build
     timeout-minutes: 30
     container:
@@ -253,32 +187,22 @@ jobs:
     env:
       HOME: /tmp
       CI: 'true'
-      TOKEN: ${{ github.token }}
-      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-      RELEASE_ID: ${{ needs.linux.outputs.release-id }}
-      VERSION: ${{ needs.linux.outputs.version }}
     steps:
       - uses: builtin:checkout
         with:
           persist-credentials: false
 
-      - name: SHA256SUMS
-        shell: bash
+      - name: Verify draft binaries and SBOM, then complete SHA256SUMS
         env:
-          SUMS: ${{ needs.linux.outputs.sums }}${{ needs.macos.outputs.sums }}${{ needs.windows.outputs.sums }}
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          mkdir -p /tmp/assets
-          tr ';' '\n' <<< "$SUMS" | sed '/^$/d' | sort -k2 > /tmp/assets/SHA256SUMS
-          cat /tmp/assets/SHA256SUMS
-          for want in qqq-linux-x64 qqq-linux-arm64 qqq-darwin-x64 qqq-darwin-arm64 qqq-windows-x64.exe; do
-            grep -Eq "^[0-9a-f]{64}  $want\$" /tmp/assets/SHA256SUMS || { echo "No checksum for $want"; exit 1; }
-          done
-          curl -fsS -o /dev/null -X POST -H "Authorization: token $TOKEN" -F "attachment=@/tmp/assets/SHA256SUMS" \
-            "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=SHA256SUMS"
+          TOKEN: ${{ github.token }}
+          MACOS_SUMS: ${{ needs.macos.outputs.sums }}
+          WINDOWS_SUMS: ${{ needs.windows.outputs.sums }}
+          HAS_PUBLISHER: ${{ secrets.PACKAGES_TOKEN != '' }}
+        run: node scripts/release-assets.mjs finalize
 
       - name: Publish the release and check the downloads
+        env:
+          TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -286,7 +210,9 @@ jobs:
           curl -fsS -o /dev/null -X PATCH -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
             -d "{\"draft\":false,\"prerelease\":$prerelease}" "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           # What users download (the formula, the manifest, install.sh) must match SHA256SUMS.
-          cd /tmp/assets
+          cd "$(dirname "$SUMS_FILE")"
+          curl -fsSL -o published.txt "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/SHA256SUMS"
+          cmp SHA256SUMS published.txt
           while read -r _ file; do
             curl -fsSL -o "$file" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file"
           done < SHA256SUMS
@@ -294,6 +220,8 @@ jobs:
           echo "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
 
       - name: Publish the npm packages
+        env:
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -302,6 +230,8 @@ jobs:
           npm run build
           registry="$GITHUB_SERVER_URL/api/packages/$GITHUB_REPOSITORY_OWNER/npm/"
           export NPM_CONFIG_USERCONFIG=/tmp/publish.npmrc
+          # npm expands the literal token variable when reading the file.
+          # shellcheck disable=SC2016
           printf '//%s:_authToken=${PACKAGES_TOKEN}\n@qrun-io:registry=%s\n' "${registry#*://}" "$registry" > "$NPM_CONFIG_USERCONFIG"
           # In dependency order. A version already in the registry is left alone (versions are immutable),
           # so a release republishes nothing that did not change; each package's own version picks its dist-tag.
@@ -321,4 +251,7 @@ jobs:
         # and QRun-IO/scoop-bucket (PACKAGES_TOKEN); a human merges. Prereleases, or a refused push, attach
         # qqq.rb / qqq.json to the release instead. Never fails the release.
         shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: bash scripts/publish-packaging.sh

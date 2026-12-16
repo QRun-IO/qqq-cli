@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---|---|
+| Current stable CLI 1.3.x and core 1.2.x, UI API client 1.8.x and conformance 1.6.x | yes |
 | 1.0.x (`qqq` 1.0, `@qrun-io/qqq-core` 1.0, `@qrun-io/qqq-ui-api-client` 1.8, `@qrun-io/qqq-ui-api-conformance` 1.6) | yes |
-| 1.0.0 release candidates, 0.x | no; upgrade to the latest 1.0.x |
+| 1.0.0 release candidates, 0.x | no, upgrade to the latest stable release |
 
 Fixes are released as a new patch version of the affected packages and binaries.
 
@@ -24,8 +25,10 @@ Email **security@qrun.io** with:
 When private vulnerability reporting is enabled on this repository, you can also use
 [Report a vulnerability](https://github.com/QRun-IO/qqq-cli/security/advisories/new).
 
-We acknowledge reports within three business days, keep you informed while we fix it, and credit you in
-the advisory unless you ask us not to.
+We acknowledge reports within 3 business days (at most 7 calendar days) and send an initial
+assessment within 14 days. We keep you informed during remediation and coordinate disclosure
+with you, normally within 90 days. We disclose sooner when a fix is available or active
+exploitation calls for an earlier warning. We credit you unless you ask us to omit your name.
 
 ## Scope notes
 

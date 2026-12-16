@@ -27,9 +27,10 @@ On a branch from `main`:
 | `packages/core/package.json`, `packages/conformance/package.json` | bump any package whose content changed |
 | `packages/ui-api-client/package.json` | follows the UI API version of `openapi/qqq-v1.json` |
 | workspace dependencies in `packages/cli` and `packages/core` | the same versions, exact |
-| `CHANGELOG.md` | a `## [X.Y.Z] - <date>` entry (it becomes the release notes; `docs/release-notes/X.Y.Z.md` wins if present) |
+| `CHANGELOG.md` | a `## [X.Y.Z] - <date>` entry that becomes the shared workflow's release notes |
 
-Then `npm install` (refreshes `package-lock.json`), `npm run lint` (fails if any version disagrees) and
+Then `npm install` (refreshes `package-lock.json`), `npm run build` (refreshes the bundled changelog),
+`npm run lint` (fails if any version disagrees) and
 `node scripts/release.mjs` (the same gate CI runs; add `--skip-binaries` to save time). A final version
 must pass the readiness gate (`npm run release -- --check`: parity, findings filed, CHANGELOG entry,
 documented commands, all four packages final); a prerelease is not gated. Merge through a pull request.
@@ -39,30 +40,38 @@ in the registry (unchanged packages ride along), so bump every package whose con
 
 ## 2. Tag
 
+Confirm the [security assessment](security/best-practices.md), conformance results,
+protected release tags, isolated runners and required hosted checks before signing.
+Use the merged commit and verify the CLI version first.
+
 ```sh
 git checkout main && git pull --ff-only
-git tag -s v1.1.0 -m "qqq 1.1.0" && git push origin v1.1.0
+version=$(node -p 'require("./packages/cli/package.json").version')
+git tag -s "v$version" -m "qqq $version" && git push origin "v$version"
 ```
 
-Or create the tag on the merge commit through the Gitea API (`POST /repos/QRun-IO/qqq-cli/tags`). The tag
-must equal `packages/cli/package.json` or the release fails at once. A version with a `-` (`-rc.N`) is a
+The tag must match `packages/cli/package.json` or the release fails at once. A version with a `-` (`-rc.N`) is a
 prerelease: npm dist-tag `next` for prerelease packages, a Gitea prerelease, and no tap or bucket update.
 
 ## 3. What CI does
 
 `.gitea/workflows/release.yaml`, in order; any failure stops it:
 
-1. **linux** (`container-build`, `node:22.23.4-bookworm`, Bun 1.4.4 checksum-pinned):
-   `scripts/release.mjs --skip-binaries` (npm ci, generate drift, build, readiness for finals, tests, lint,
-   TUI tests and type check, pack dry runs), then the linux-x64, linux-arm64 and darwin-x64
-   binaries (`scripts/build-binaries.mjs`), the `scripts/verify-binary.sh` smoke on linux-x64, and a
-   **draft** Gitea release with those binaries. An existing release for the tag fails the run.
-2. **macos** (`qqq-macos-arm64`) and **windows** (`qqq-windows-vm6218`), in parallel: pinned Node.js
+1. **checks** reruns the [build and security gates](ci-lanes.md) on the tag.
+2. **linux** calls the pinned shared `release-node.yaml` with Node 22.23.4 and checksum-verified
+   Bun 1.4.4. It matches the tag to the CLI version, runs `npm ci` and then
+   `node scripts/release.mjs --skip-install --skip-binaries`. This checks generation drift,
+   readiness, tests, cache coverage, 20,000 fuzz iterations, lint, TUI types and package contents.
+   It builds linux-x64, linux-arm64 and darwin-x64, smoke-tests linux-x64 and uploads all three
+   binaries, a CycloneDX npm SBOM and SHA256SUMS to a draft. A retry may update a draft.
+   An already published release stops the workflow.
+3. **macos** (`qqq-macos-arm64`) and **windows** (`qqq-windows-vm6218`), in parallel: pinned Node.js
    (`SHASUMS256.txt`) and Bun (pinned sha256), `npm ci`, build, test, lint, the native binary
    (`--host`), the `verify-binary.sh` / `verify-binary.ps1` smoke, and the upload to the draft.
-3. **publish** (`container-build`): `SHA256SUMS` from the three jobs' checksums, uploaded; the release is
-   published and every download is checked against `SHA256SUMS`; the four packages go to the Gitea npm
-   registry with `PACKAGES_TOKEN`; `scripts/update-packaging.mjs` fills the formula and the manifest.
+4. **publish** verifies the five binaries and the SBOM against their producing jobs' hashes
+   while the release is still a draft. It uploads and reads back the completed `SHA256SUMS`,
+   publishes, and rechecks the public manifest and downloads. It publishes changed packages to
+   the Gitea npm registry with `PACKAGES_TOKEN`. `scripts/update-packaging.mjs` fills the formula and manifest.
    For a final version `scripts/publish-packaging.sh` pushes branch `release/qqq-<version>` to
    `QRun-IO/homebrew-tap` and `QRun-IO/scoop-bucket` with `PACKAGES_TOKEN` and opens a pull request
    `qqq <version>` in each; a human checks the sums and merges. When the push or the pull request is refused

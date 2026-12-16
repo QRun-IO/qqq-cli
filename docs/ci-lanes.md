@@ -2,17 +2,43 @@
 
 ## What runs today
 
-CircleCI and the qqq-orb were retired on 2026-11-07. CI is the shared Gitea workflow
-[`KofTwentyTwo/ci-workflows` `node.yaml`](https://git.kof22.com/KofTwentyTwo/ci-workflows), called from
-`.gitea/workflows/build.yaml` on every push, Linux only (`node:22-bookworm`):
+CircleCI and the qqq-orb were retired on 2026-11-07.
+[Gitea build](../.gitea/workflows/build.yaml) runs on branch pushes, pull requests,
+weekly and as a prerequisite of the tag workflow. The Linux job uses Node 22.23.4.
 
 1. `npm ci`
 2. `npm run generate`, then `git diff --exit-code` on `schema.ts` and `operations.ts` (generated-code drift)
-3. `npm run build`, `npm test`, `npm run lint`
+3. `npm run build`, `npm test`, `npm run coverage:cache` (100% line coverage of the metadata cache),
+   [`npm run fuzz`](security/fuzzing.md) and `npm run lint`
+4. Install the checksum-verified Linux Bun runtime used for releases, then run
+   `npm run typecheck:tui` and `npm run test:tui -- --coverage`. The TUI suite covers
+   expired sessions, browser approval and delayed responses during sign-in.
 
-Not in CI: publishing (packages, binaries, Homebrew/Scoop updates are release-machine steps in
-`docs/release-runbook.md` until a release workflow is decided), the macOS arm64 and Windows x64 lanes,
-the Prism smoke, the TUI (`npm run test:tui`, `typecheck:tui`, which need Bun) and the platform binaries.
+The pinned [shared workflows](https://git.kof22.com/KofTwentyTwo/ci-workflows)
+check sign-offs, commit conventions, tracked binaries, assurance documentation,
+secrets, dependencies, malicious packages and workflow changes. CodeQL runs
+the security-extended suites for JavaScript, TypeScript and Python. A high
+severity finding or failed analysis blocks the job.
+
+Gitea requires the PR gates, security scans, Node and TUI tests, CodeQL and
+dependency review before a squash merge to `main`. Keep the required status
+names in sync with the workflow. Fork contributions need approval and isolated
+runners without secrets or publishing access.
+
+The PR-only [dependency review](../scripts/review-dependencies.mjs) compares OSV
+reports for both revisions of the npm lockfile and both Bun lockfiles. New
+packages, version changes and promotions from development to runtime must pass
+the vulnerability and license checks. An unchanged package is not a new
+addition. The separate whole-tree scans still run. Review unknown licenses
+against K22-DEP-02 before accepting a dependency. Run `npm run test:scripts`
+to exercise the comparison and incomplete-report checks.
+
+[Renovate](../renovate.json) groups routine minor and patch updates weekly.
+The minimum release age is seven days, or fourteen days for major updates.
+Security fixes can open immediately. Dependabot remains configured for the GitHub mirror.
+
+Branch pushes skip platform binaries and the Prism smoke. The separate tag workflow builds
+and publishes releases as described in [the release runbook](release-runbook.md).
 
 Everything below describes the retired CircleCI setup and is kept for the record.
 

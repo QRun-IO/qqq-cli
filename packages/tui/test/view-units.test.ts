@@ -128,8 +128,13 @@ test('the full-screen image: cleared, picture, caption on the last line', () => 
   expect(out.endsWith('\x1b[0m')).toBe(true)
 })
 
-test('opener commands put the path in an argument; file names are sanitized for cmd.exe and shells', () => {
-  expect(openerCommand('win32', 'C:\\t\\qqq-view\\a.pdf', { ComSpec: 'C:\\Windows\\System32\\cmd.exe' })).toEqual({ command: 'C:\\Windows\\System32\\cmd.exe', args: ['/d', '/c', 'start', '', 'C:\\t\\qqq-view\\a.pdf'] })
+test('opener commands keep paths outside command text and sanitize file names', () => {
+  const path = 'C:\\with spaces & brackets[1]\\qqq-view\\a.pdf'
+  const win = openerCommand('win32', path, { QQQ_POWERSHELL: 'pwsh.exe' })
+  expect(win.command).toBe('pwsh.exe')
+  expect(win.windowsFile).toBe(path)
+  expect(win.args.join(' ')).not.toContain(path)
+  expect(win.args.at(-1)).toContain('Invoke-Item -LiteralPath $env:QQQ_VIEW_FILE')
   expect(openerCommand('darwin', '/tmp/a.pdf')).toEqual({ command: 'open', args: ['/tmp/a.pdf'] })
   expect(openerCommand('linux', '/tmp/a.pdf')).toEqual({ command: 'xdg-open', args: ['/tmp/a.pdf'] })
   expect(viewFileName('report & del *.*.pdf')).toBe('report _ del _._.pdf')

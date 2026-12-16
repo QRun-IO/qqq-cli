@@ -750,7 +750,6 @@ export class Commands implements CommandsLike {
     s.assistant = undefined
     s.assistantOpen = false
     s.overlays = []
-    s.refreshMetaOnConnect = true
     history.record(s, { kind: 'server', summary: `Switched to ${target.name} (${target.server})`, command: `:profile ${target.name}` })
     // the footer names the server being connected to, not the one left
     Object.assign(s.status, { server: target.server, profile: target.name, short: undefined, user: '', userId: undefined, auth: '', apiVersion: '…', pingMs: null, stream: 'off', jobs: 'n/a', lastEvent: 'no events yet' })

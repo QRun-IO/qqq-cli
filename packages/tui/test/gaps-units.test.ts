@@ -227,7 +227,7 @@ test('help: only keys grouped by what they do, the pointer line, no commands or 
   const keys = groups.flatMap((g) => g.keys)
   // no command-line commands, menu entries or navigation targets
   expect(keys.some(([k]) => /^:\w/.test(k))).toBe(false)
-  expect(keys.some(([, what]) => /^(App|Table|Process|Recent):|Switch profile|Sign out|Theme:/.test(what))).toBe(false)
+  expect(keys.some(([, what]) => /^(?:(?:App|Table|Process|Recent|Theme):|Switch profile|Sign out)/.test(what))).toBe(false)
   // F4 is listed above, so the screen's own F4 entry is not repeated
   expect(groups.at(-1)!.keys).toEqual([['S', 'Column statistics']])
   expect(HELP_POINTER).toContain('F2 search records')

@@ -6,11 +6,14 @@ uses, so apps, tables, fields, processes, widgets and extensions all come from t
 one binary works against any QQQ application.
 
 This repository also holds the TypeScript libraries `qqq` is built on, for anyone writing their own CLI,
-TUI or native client. Current release: **1.0.0** ([release notes](docs/release-notes/1.0.0.md),
-[CHANGELOG](CHANGELOG.md)).
+TUI or native client. See the [latest published release](https://git.kof22.com/QRun-IO/qqq-cli/releases/latest)
+and the [changelog](CHANGELOG.md).
+
+**Tier:** Product. This project targets [KofTwentyTwo standards](https://git.kof22.com/KofTwentyTwo/standards)
+1.2.1. See the [security assessment](docs/security/best-practices.md).
 
 - [Install](#install)
-- [The CLI in 60 seconds](#the-cli-in-60-seconds)
+- [Quick start](#quick-start)
 - [The terminal UI in 60 seconds](#the-terminal-ui-in-60-seconds)
 - [Compatibility](#compatibility)
 - [Packages](#packages)
@@ -20,16 +23,15 @@ TUI or native client. Current release: **1.0.0** ([release notes](docs/release-n
 ## Install
 
 Every install path below except npm ships the same single-file binary with the CLI and the terminal UI
-(`qqq ui`); no Node or Bun is needed. Builds exist for macOS (arm64, x64), Linux (x64, arm64; glibc, and
-musl for Alpine) and Windows (x64).
+(`qqq ui`); no Node or Bun is needed. Builds exist for macOS (arm64, x64), Linux (x64, arm64, glibc) and Windows (x64).
 
 **macOS and Linux, curl installer** (to `~/.local/bin`; checks the download against the release's
 `SHA256SUMS`). It installs the newest stable release, the same channel as Homebrew and Scoop;
 `--version` pins one, `--pre` takes prereleases too, and `--dry-run` shows what it would download:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/QRun-IO/qqq-cli/main/scripts/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/QRun-IO/qqq-cli/main/scripts/install.sh | sh -s -- --version 1.0.0 --dir /usr/local/bin
+curl -fsSL https://git.kof22.com/QRun-IO/qqq-cli/raw/branch/main/scripts/install.sh | sh
+curl -fsSL https://git.kof22.com/QRun-IO/qqq-cli/raw/branch/main/scripts/install.sh | sh -s -- --version 1.3.0 --dir /usr/local/bin
 ```
 
 **Homebrew** (macOS and Linux, from [`QRun-IO/homebrew-tap`](https://github.com/QRun-IO/homebrew-tap);
@@ -39,26 +41,22 @@ installs bash, zsh and fish completions too):
 brew install qrun-io/tap/qqq
 ```
 
-**Scoop** (Windows, from [`QRun-IO/scoop-bucket`](https://github.com/QRun-IO/scoop-bucket)):
+**Scoop** (Windows, from [`QRun-IO/scoop-bucket`](https://git.kof22.com/QRun-IO/scoop-bucket)):
 
 ```powershell
-scoop bucket add qrun https://github.com/QRun-IO/scoop-bucket
+scoop bucket add qrun https://git.kof22.com/QRun-IO/scoop-bucket
 scoop install qqq
 ```
 
-**Direct download**: pick `qqq-<os>-<arch>[-musl][.exe]` from the
-[releases](https://github.com/QRun-IO/qqq-cli/releases) and check it against `SHA256SUMS`. On Alpine,
-the musl build needs `apk add libstdc++ libgcc`.
+**Direct download**: pick `qqq-<os>-<arch>[.exe]` from the
+[releases](https://git.kof22.com/QRun-IO/qqq-cli/releases) and check it against `SHA256SUMS`. On Alpine, use the npm package below.
 
-**npm, CLI only** (GitHub Packages, Node.js 20 or later; no `qqq ui`, which says where to get it):
+**npm, CLI only** (the Gitea npm registry, Node.js 20 or later; no `qqq ui`, which says where to get it):
 
 ```sh
-echo "@qrun-io:registry=https://npm.pkg.github.com" >> ~/.npmrc
+echo "@qrun-io:registry=https://git.kof22.com/api/packages/QRun-IO/npm/" >> ~/.npmrc
 npm install -g @qrun-io/qqq-cli
 ```
-
-GitHub Packages asks for a token even for public packages: `npm login --registry=https://npm.pkg.github.com`
-with a GitHub token that has `read:packages`.
 
 **macOS, downloaded with a browser:** the binaries are not notarized yet, so Gatekeeper stops a binary a
 browser downloaded ("cannot be opened because Apple cannot check it for malicious software"). Clear the
@@ -70,7 +68,7 @@ Run anyway). Scoop installs are not affected.
 Check the install with `qqq --version` (it names the UI API range and whether the binary has the UI) and
 `qqq doctor`.
 
-## The CLI in 60 seconds
+## Quick start
 
 The grammar is `qqq <noun> <verb> [arguments] [options]`, with global options anywhere. The examples run
 against the QQQ sample server on `http://localhost:8077` (MOCK authentication, so no password); point
@@ -310,7 +308,7 @@ and settings: [`packages/tui/README.md`](packages/tui/README.md).
 |---|---|
 | QQQ servers | UI API 1.6.0 up to, not including, 2.0 (QQQ 4.1.0-RC.15 or later). `qqq --version` prints the range; `qqq doctor` checks the server's version. |
 | Extensions | Extension commands run when the server reports the extension in `GET /qqq/v1/version`; when it is missing, or older than the client needs, they exit 5 and say which. `qqq extensions` lists both sides. |
-| Binaries | macOS arm64 and x64; Linux x64 and arm64, glibc and musl; Windows x64 (`qqq ui` needs Windows Terminal or another ConPTY terminal). The Windows and Intel macOS builds are cross-compiled and not yet exercised in CI ([docs/ci-lanes.md](docs/ci-lanes.md)). |
+| Binaries | macOS arm64 and x64; Linux x64 and arm64 with glibc, and Windows x64 (`qqq ui` needs Windows Terminal or another ConPTY terminal). Release builds use native Windows x64 and macOS arm64 runners ([docs/ci-lanes.md](docs/ci-lanes.md)). |
 | npm packages | Node.js 20 or later. `@qrun-io/qqq-ui-api-client` needs only `fetch` and Web Crypto (no Node built-ins), so it runs on Bun and Deno too; `@qrun-io/qqq-core` and the CLI use Node built-ins (files, keyring). |
 
 Versioning: `qqq` and `@qrun-io/qqq-core` follow semver from 1.0.0. `@qrun-io/qqq-ui-api-client`
@@ -322,13 +320,13 @@ follows the UI API version of the document it is generated from (1.8.0 here), an
 
 | Package | Version | What it is |
 |---|---|---|
-| [`@qrun-io/qqq-cli`](packages/cli) | 1.0.0 | `qqq`, the CLI, and its program as a library (`runCli`) |
-| [`@qrun-io/qqq-core`](packages/core) | 1.0.0 | the client kernel: sessions and keyring, metadata cache, filter grammar, forms, processes, records, render model, output formats. No terminal code |
-| [`@qrun-io/qqq-ui-api-client`](packages/ui-api-client) | 1.8.0 | a typed TypeScript client generated from the merged UI API document (core plus 14 extensions), with OAuth2 device-flow and PKCE sign-in, token refresh and the realtime (SSE) stream |
-| [`@qrun-io/qqq-ui-api-conformance`](packages/conformance) | 1.6.0 | a read-only conformance suite for any UI API server, and `qqq-dev-idp`, a local OIDC provider for testing native clients |
+| [`@qrun-io/qqq-cli`](packages/cli) | 1.3.1 | `qqq`, the CLI, and its program as a library (`runCli`) |
+| [`@qrun-io/qqq-core`](packages/core) | 1.2.1 | the client kernel: sessions and keyring, metadata cache, filter grammar, forms, processes, records, render model, output formats. No terminal code |
+| [`@qrun-io/qqq-ui-api-client`](packages/ui-api-client) | 1.8.2 | a typed TypeScript client generated from the merged UI API document (core plus 14 extensions), with OAuth2 device-flow and PKCE sign-in, token refresh and the realtime (SSE) stream |
+| [`@qrun-io/qqq-ui-api-conformance`](packages/conformance) | 1.6.1 | a read-only conformance suite for any UI API server, and `qqq-dev-idp`, a local OIDC provider for testing native clients |
 | [`packages/tui`](packages/tui) | in the binaries | `qqq ui`, the full-screen terminal UI (OpenTUI on Bun), bundled into every `qqq` binary; not an npm package |
 
-All npm packages are published to GitHub Packages under `@qrun-io`.
+All npm packages are published to the Gitea npm registry under `@qrun-io`.
 
 A minimal client on the generated API, against the sample server:
 

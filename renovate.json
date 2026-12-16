@@ -1,0 +1,57 @@
+{
+   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+   "description": "Weekly updates for the CLI, Bun workspaces and CI workflows. Security fixes can open immediately.",
+   "extends": [
+      "config:recommended",
+      ":semanticCommits",
+      "helpers:pinGitHubActionDigests"
+   ],
+   "timezone": "Etc/UTC",
+   "schedule": [
+      "before 6am on monday"
+   ],
+   "minimumReleaseAge": "7 days",
+   "internalChecksFilter": "strict",
+   "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+         "before 6am on monday"
+      ]
+   },
+   "vulnerabilityAlerts": {
+      "minimumReleaseAge": "0 days",
+      "schedule": ["at any time"],
+      "prCreation": "immediate",
+      "labels": [
+         "security"
+      ]
+   },
+   "osvVulnerabilityAlerts": true,
+   "packageRules": [
+      {
+         "description": "Minor and patch updates arrive together, once a week.",
+         "matchUpdateTypes": [
+            "minor",
+            "patch",
+            "pin",
+            "pinDigest",
+            "digest"
+         ],
+         "groupName": "minor and patch"
+      },
+      {
+         "description": "Major updates arrive one at a time and wait longer.",
+         "matchUpdateTypes": [
+            "major"
+         ],
+         "minimumReleaseAge": "14 days"
+      },
+      {
+         "description": "Workflow actions use the ci commit type.",
+         "matchManagers": [
+            "github-actions"
+         ],
+         "semanticCommitType": "ci"
+      }
+   ]
+}

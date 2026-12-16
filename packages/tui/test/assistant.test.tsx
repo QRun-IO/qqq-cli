@@ -6,7 +6,7 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test'
 import { testRender } from '@opentui/react/test-utils'
 import { App } from '../src/app'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chatDocument, chatLines, chatLinks, contextLabel, plainText, wrap } from '../src/assistant/model'
@@ -524,9 +524,14 @@ test('server-side cancel (Ctrl+X), starter prompt activation, feedback (+1), too
   await waitFor(h, (x) => x.includes('stopped'))
 
   // Attach a file and send a normal turn; verify pageContext.attachments, tools toggle, and +1 feedback
-  const tmpFile = join(tmpdir(), `qqq-tui-attach-${Date.now()}.csv`)
-  writeFileSync(tmpFile, 'a,b\n1,2\n')
-  await h.store.assistant!.attachFilePath(tmpFile)
+  const dir = mkdtempSync(join(tmpdir(), 'qqq-tui-attach-'))
+  try {
+    const tmpFile = join(dir, 'sample.csv')
+    writeFileSync(tmpFile, 'a,b\n1,2\n', { flag: 'wx', mode: 0o600 })
+    await h.store.assistant!.attachFilePath(tmpFile)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
   expect(h.store.assistant!.attachments.length).toBe(1)
   state.stream = TURN
   h.store.assistant!.ask('read this file')

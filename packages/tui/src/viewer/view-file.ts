@@ -3,9 +3,9 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { formatSize, safeFileName } from '@qrun-io/qqq-core'
+import { formatSize, resolveWindowsPowerShell, safeFileName } from '@qrun-io/qqq-core'
 import { ViewerScreen } from '../screens/viewer'
 import type { AppStore } from '../store'
 import { detectFile, extensionOf, imageSize, type ImageFormat } from './detect'
@@ -48,9 +48,13 @@ export function viewFileName(name: string): string {
   return clean || 'file'
 }
 
-/** The program and arguments that open a file with the system's default app (the path is an argument, never part of a shell line). */
-export function openerCommand(platform: NodeJS.Platform, file: string, env: Record<string, string | undefined> = {}): { command: string; args: string[] } {
-  if (platform === 'win32') return { command: env.ComSpec || 'cmd.exe', args: ['/d', '/c', 'start', '', file] }
+/** The file is data, never part of a command string. */
+export function openerCommand(platform: NodeJS.Platform, file: string, env: Record<string, string | undefined> = {}): { command: string; args: string[]; windowsFile?: string } {
+  if (platform === 'win32') return {
+    command: resolveWindowsPowerShell(env) ?? 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-Command', 'Invoke-Item -LiteralPath $env:QQQ_VIEW_FILE -ErrorAction Stop'],
+    windowsFile: file,
+  }
   if (platform === 'darwin') return { command: 'open', args: [file] }
   return { command: 'xdg-open', args: [file] }
 }
@@ -61,20 +65,19 @@ export interface OpenResult {
   message: string
 }
 
-/** Saves bytes to <temp>/qqq-view/<safe name> and opens that file with the default app; says where it is when nothing opened it. */
+/** Each view has a private directory so repeated names cannot overwrite another open document. */
 export async function openWithDefaultApp(input: Pick<ViewInput, 'name' | 'bytes'>, reason?: string): Promise<OpenResult> {
   const name = viewFileName(input.name)
-  const dir = join(viewerPorts.tempRoot(), 'qqq-view')
-  mkdirSync(dir, { recursive: true })
+  const dir = mkdtempSync(join(viewerPorts.tempRoot(), 'qqq-view-'))
   const path = join(dir, name)
-  writeFileSync(path, input.bytes)
+  writeFileSync(path, input.bytes, { flag: 'wx', mode: 0o600 })
   const platform = viewerPorts.platform()
   const env = viewerPorts.env()
   const why = reason ? ` (${reason})` : ''
   if (RUNNABLE.has(extensionOf(name))) return { path, opened: false, message: `${name} is a program or script, so it is not opened from here; it was saved to ${path}` }
   if (platform !== 'win32' && platform !== 'darwin' && !env.DISPLAY && !env.WAYLAND_DISPLAY) return { path, opened: false, message: `no desktop to open ${name} with; it was saved to ${path}` }
-  const { command, args } = openerCommand(platform, path, env)
-  const r = await viewerPorts.launch(command, args)
+  const { command, args, windowsFile } = openerCommand(platform, path, env)
+  const r = await viewerPorts.launch(command, args, windowsFile)
   return r.ok
     ? { path, opened: true, message: `opened ${name} with the default app${why}` }
     : { path, opened: false, message: `could not open ${name} (${r.error ?? 'no opener'}); it was saved to ${path}` }
