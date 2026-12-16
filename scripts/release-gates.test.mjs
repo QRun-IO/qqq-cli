@@ -28,6 +28,23 @@ test('the security gate reads scores from both built-in and extension rules', ()
    }
 })
 
+test('all blocking CodeQL locations are reported without source snippets or messages', () => {
+   const tool = { driver: { rules: [{ id: 'fixture', defaultConfiguration: { level: 'error' } }] } }
+   const results = [3, 8].map(startLine => ({
+      ruleId: 'fixture',
+      message: { text: 'private' },
+      locations: [{ physicalLocation: { artifactLocation: { uri: 'example.ts' }, region: { startLine } } }],
+   }))
+   assert.throws(() => checkCodeQL({ runs: [{ tool, results }] }), error => {
+      assert.deepEqual(error.message.split('\n').slice(1).map(row => JSON.parse(row)), [
+         { rule: 'fixture', severity: 'error', file: 'example.ts', line: 3 },
+         { rule: 'fixture', severity: 'error', file: 'example.ts', line: 8 },
+      ])
+      assert.doesNotMatch(error.message, /private/)
+      return true
+   })
+})
+
 test('an empty, failed or unresolved analysis cannot pass', () => {
    assert.throws(() => checkCodeQL({ runs: [] }))
    const run = { tool: { driver: { rules: [{ id: 'known' }] } }, results: [] }
