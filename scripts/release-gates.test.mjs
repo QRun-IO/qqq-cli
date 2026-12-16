@@ -15,6 +15,25 @@ import { promisify } from 'node:util'
 import { checkCodeQL } from './check-codeql.mjs'
 import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
 import { draftAssets, manifest } from './release-assets.mjs'
+import { reviewDependencies } from './review-dependencies.mjs'
+
+test('dependency review compares versions and scopes and requires all three license reports', () => {
+   const item = { package: { name: 'sample', purl: 'pkg:npm/sample@1' }, licenses: ['MIT'] }
+   const report = extra => ({ results: ['package-lock.json', 'packages/tui/bun.lock', 'packages/tui-spike/bun.lock']
+      .map(path => ({ source: { path: '/scan/' + path }, packages: [item, ...extra] })) })
+   const added = { ...item, package: { name: 'sample', purl: 'pkg:npm/sample@2' } }
+   const denied = { ...added, licenses: ['UNKNOWN'], license_violations: ['UNKNOWN'] }
+   reviewDependencies(report([]), report([added]))
+   reviewDependencies(report([denied]), report([denied]))
+   assert.throws(() => reviewDependencies(report([]), report([denied])), /UNKNOWN/)
+   const workspace = { ...denied, package: { name: '@qrun-io/cli', purl: 'pkg:npm/%40qrun-io/cli@1?source=LOCAL' } }
+   reviewDependencies(report([]), report([workspace]))
+   assert.throws(() => reviewDependencies(report([]), report([{ ...workspace, license_violations: ['GPL-3.0'] }])), /GPL/)
+   assert.throws(() => reviewDependencies(report([{ ...denied, dependency_groups: ['dev'] }]), report([denied])), /UNKNOWN/)
+   assert.throws(() => reviewDependencies(report([]), report([{ ...added, vulnerabilities: [{ id: 'TEST-1' }] }])), /TEST-1/)
+   assert.throws(() => reviewDependencies(report([]), { results: report([]).results.slice(1) }), /Incomplete/)
+   assert.throws(() => reviewDependencies(report([]), report([{ ...added, licenses: [] }])), /Missing/)
+})
 
 test('replacing a generated file leaves other links to the original untouched', t => {
    const dir = mkdtempSync(join(tmpdir(), 'qqq-generated-test-'))
