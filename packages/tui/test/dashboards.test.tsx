@@ -11,6 +11,46 @@ import { command, isolate, press, startTui, waitFor } from './helpers'
 
 beforeAll(() => isolate())
 
+const prompt = process.env.QQQ_DASHBOARD_ASSISTANT_PROMPT
+if (prompt) test('review a live Assistant draft and save it through the terminal panel', async () => {
+  const server = process.env.QQQ_DASHBOARD_TEST_URL!
+  expect(server).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+  expect(process.env.QQQ_DASHBOARD_TEST_LOGIN).toBeTruthy()
+  const h = await startTui()
+  try {
+    const login = JSON.stringify({ kind: 'session', authType: 'MOCK', sessionUUID: process.env.QQQ_DASHBOARD_TEST_LOGIN, createdAt: new Date().toISOString() })
+    const signedIn = loginFetch({
+      store: { kind: 'memory', get: async () => login, set: async () => undefined, delete: async () => true },
+      target: { name: 'live', server }, clientChannel: TUI_CHANNEL,
+    })
+    const client = h.store.client = new TuiClient({ server, fetch: signedIn })
+    h.store.extensions.load(await client.version())
+    await command(h, 'ask ' + prompt)
+    await waitFor(h, frame => frame.includes('Save draft'), 90000)
+    const panel = h.store.assistant!
+    const targets = panel.targets()
+    const index = targets.findIndex(target => target.kind === 'action-confirm' && target.render.actionKind === 'save_dashboard')
+    expect(index).toBeGreaterThanOrEqual(0)
+    const current = panel.exchanges.at(-1)!
+    const proposal = current.answer!.pendingActions![0]!
+    const changes = current.actionStates![proposal.actionId]!.action!.changes!
+    const lines = changes.map(line => line.value).join(' ')
+    for (const source of ['table:orders', 'report:dispatch:byStatus', 'api:exceptions']) expect(lines).toContain(source)
+    for (let tab = 0; tab <= index; tab++) await press(h, () => h.setup.mockInput.pressKey('TAB'))
+    await press(h, () => h.setup.mockInput.pressEnter())
+    await waitFor(h, () => current.actionStates?.[proposal.actionId]?.action?.status === 'EXECUTED', 10000)
+    const session = new DashboardSession(json => client.data('dashboardsWorkspace', { json }))
+    const library = await session.step('list')
+    const saved = library.cards!.find(card => card.title === changes[0]!.value)!
+    const board = await session.step(saved.actions!.find(action => action.id?.startsWith('open:'))!.id!)
+    expect(board.cards!.length).toBe(changes.length - 1)
+    expect(board.cards!.every(card => card.rows?.length)).toBe(true)
+  } finally {
+    h.store.dispose()
+    h.setup.renderer.destroy()
+  }
+}, 120000)
+
 test('My Dashboards navigates a card, edits a field and renders the draft without publishing', async () => {
   const h = await startTui()
   const requests: unknown[] = []

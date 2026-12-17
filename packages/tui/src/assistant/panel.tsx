@@ -28,6 +28,7 @@ import {
   answerFromMessage,
   assistantAttachmentPolicy,
   assistantContextFor,
+  dashboardProposalChanges,
   checkAssistantAttachment,
   describeAssistantConfig,
   formatAttachmentBytes,
@@ -291,10 +292,12 @@ export class AssistantPanel {
     this.actionRefreshSeq.set(actionId, seq)
     const states = (exchange.actionStates ??= {})
     const entry = (states[actionId] ??= {})
+    if (entry.action) delete entry.action.changes
     try {
       const action = await this.assistant().getAction(actionId)
       if (this.actionRefreshSeq.get(actionId) !== seq) return
-      entry.action = action
+      if (action.id !== actionId) throw new Error('The server returned a different proposal.')
+      entry.action = this.store.assistantOpen ? action : { ...action, changes: undefined }
       entry.error = undefined
     } catch (e) {
       if (this.actionRefreshSeq.get(actionId) !== seq) return
@@ -309,7 +312,9 @@ export class AssistantPanel {
     const states = (exchange.actionStates ??= {})
     const entry = (states[render.actionId] ??= {})
     if (entry.busy) return
+    if (confirm && render.actionKind === 'save_dashboard' && !dashboardProposalChanges(render, entry.action).length) return
     entry.busy = true
+    this.actionRefreshSeq.set(render.actionId, (this.actionRefreshSeq.get(render.actionId) ?? 0) + 1)
     entry.error = undefined
     this.store.bump()
     try {

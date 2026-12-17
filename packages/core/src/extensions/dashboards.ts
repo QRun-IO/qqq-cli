@@ -5,6 +5,7 @@
 
 /** Shared kernel for My Dashboards. Authorization and version checks stay on the server. */
 import type { components } from '@qrun-io/qqq-ui-api-client'
+import type { AssistantPendingAction, AssistantPendingActionRender } from './assistant.js'
 
 type Schemas = components['schemas']
 export type DashboardScreen = Schemas['DashboardsScreenV1']
@@ -16,6 +17,15 @@ type Request = Schemas['DashboardsRequestV1']
 /** Never let a label or a data cell control the terminal. */
 export function dashboardText(value?: string): string {
   return (value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+}
+
+/** Only an individual, current action can authorize a review. Transcript data can be stale. */
+export function dashboardProposalChanges(render: AssistantPendingActionRender, action?: AssistantPendingAction) {
+  if (render.actionKind !== 'save_dashboard' || action?.toolName !== render.actionKind ||
+      action.status !== 'PENDING' || action.id !== render.actionId || action.tableName !== render.tableName ||
+      action.summary !== render.summary || action.changes?.[0]?.field !== 'name' ||
+      !action.changes.every(change => change.label && change.value?.trim())) return []
+  return action.changes
 }
 
 export function dashboardLines(card: DashboardCard): string[] {

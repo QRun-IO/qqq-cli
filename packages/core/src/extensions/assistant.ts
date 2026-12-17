@@ -233,6 +233,8 @@ export type AssistantPendingActionStatus = 'PREPARING' | 'PENDING' | 'RUNNING' |
 
 export interface AssistantPendingAction {
   id: number
+  /** Current review from the individual action resource. */
+  changes?: AssistantPendingActionChange[]
   status: AssistantPendingActionStatus
   toolName: string
   tableName: string
@@ -669,14 +671,18 @@ function addRecordRef(answer: AssistantAnswer, ref: Json): void {
   addLink(answer, { label: ref.tableLabel ? `${label} (${String(ref.tableLabel)})` : label, href: ref.href })
 }
 
-function parsePendingActionRender(render: Json): AssistantPendingActionRender | undefined {
-  const actionId = num(render.actionId)
-  if (actionId === undefined) return undefined
-  const changes: AssistantPendingActionChange[] = asList(render.changes).map((c) => ({
+function actionChanges(raw: unknown): AssistantPendingActionChange[] {
+  return asList(raw).map((c) => ({
     field: str(c.field),
     label: str(c.label) || str(c.field),
     value: nullableStr(c.value),
   }))
+}
+
+function parsePendingActionRender(render: Json): AssistantPendingActionRender | undefined {
+  const actionId = num(render.actionId)
+  if (actionId === undefined) return undefined
+  const changes = actionChanges(render.changes)
   const records: AssistantPendingActionRecord[] = asList(render.records).map((r) => ({
     id: typeof r.id === 'number' || typeof r.id === 'string' ? r.id : '',
     label: str(r.label) || str(r.id),
@@ -1153,6 +1159,7 @@ function normalizePendingAction(raw: unknown): AssistantPendingAction {
     tableName: str(a.tableName),
     ...(a.recordId !== undefined ? { recordId: nullableStr(a.recordId) } : {}),
     summary: str(a.summary),
+    ...(a.status === 'PENDING' && Array.isArray(a.changes) ? { changes: actionChanges(a.changes) } : {}),
     ...(a.httpStatus !== undefined ? { httpStatus: num(a.httpStatus) ?? null } : {}),
     ...(a.resultSummary !== undefined ? { resultSummary: nullableStr(a.resultSummary) } : {}),
     ...(a.expiresAt !== undefined ? { expiresAt: nullableStr(a.expiresAt) } : {}),

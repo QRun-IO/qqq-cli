@@ -391,6 +391,45 @@ test('a markdown answer in the panel: a table and links as label ↗, Tab to a l
   expect(await waitFor(h, (x) => x.includes('/app/person/2') && x.includes('Link address'))).toBeTruthy()
 })
 
+for (const granted of [true, false]) {
+  test('dashboard proposals review the live action before deciding, authorized=' + granted, async () => {
+    const card = { id: 52, status: 'PENDING', toolName: 'save_dashboard', tableName: 'myDashboard', summary: 'Create a private dashboard draft' }
+    const changes = [{ field: 'name', label: 'Dashboard', value: 'Weekly orders' },
+      { field: 'widget0', label: 'Add widget', value: 'Source = report:dispatch:byStatus' },
+      { field: 'widget1', label: 'Add widget', value: 'Source = api:exceptions' }]
+    const state: AssistantFake = {
+      ...fresh(),
+      config: { ...ENABLED, features: { writes: false, pendingActions: true } },
+      stream: sse([
+        { type: 'message.start', turnId: 11, conversationId: 7, userMessageId: 1, messageId: 2 },
+        { type: 'tool.result', messageId: 2, toolCallId: 'p', name: 'save_dashboard', outcome: 'OK',
+          render: { ...card, type: 'pending_action', actionId: 52, actionKind: 'save_dashboard', toolName: 'create_record',
+            tableLabel: 'My Dashboards', changes: [{ field: 'name', label: 'Dashboard', value: 'Old title' }] } },
+        { type: 'message.end', messageId: 2, status: 'COMPLETE' },
+      ]),
+      actions: { 52: { ...card, changes: granted ? changes : [] } },
+    }
+    h = await start(state, 120, 36)
+    await command(h, 'ask dashboard')
+    const frame = await waitFor(h, text => text.includes(granted ? '[ Save draft ]' : 'Details unavailable'))
+    expect(frame).not.toContain('Old title')
+    expect(frame.includes('Weekly orders')).toBe(granted)
+    expect(frame.includes('api:exceptions')).toBe(granted)
+    expect(frame.includes('[ Save draft ]')).toBe(granted)
+    expect(frame).toContain('[ Cancel ]')
+    expect(state.confirmedActions).toBeUndefined()
+    if (granted) {
+      h.store.closeAssistant()
+      h.store.openAssistant()
+      await waitFor(h, text => text.includes('Weekly orders') && text.includes('[ Save draft ]'))
+    }
+    await key('TAB')
+    await key('RETURN')
+    await waitFor(h, text => text.includes(granted ? 'Created' : 'Cancelled'))
+    expect(granted ? state.confirmedActions : state.rejectedActions).toEqual([52])
+  })
+}
+
 test('pending_action confirmation card: renders proposed write, Tab + Enter confirms and cancels', async () => {
   const PROPOSAL_STREAM = sse([
     { type: 'message.start', turnId: 11, conversationId: 7, userMessageId: 1, messageId: 2 },

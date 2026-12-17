@@ -420,6 +420,13 @@ export class AppStore {
     this.assistantOpen = true
     this.focus = 'assistant'
     this.assistant.capturePageContext()
+    for (const exchange of this.assistant.exchanges) {
+      for (const proposal of exchange.answer?.pendingActions ?? []) {
+        if (proposal.actionKind === 'save_dashboard' && !exchange.actionStates?.[proposal.actionId]?.busy) {
+          void this.assistant.refreshPendingAction(exchange, proposal.actionId)
+        }
+      }
+    }
     void this.assistant.loadConfig()
     if (question?.trim()) this.assistant.askWhenReady(question)
     this.bump()
