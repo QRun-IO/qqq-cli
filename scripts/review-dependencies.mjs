@@ -3,10 +3,21 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const locks = ['package-lock.json', 'packages/tui/bun.lock', 'packages/tui-spike/bun.lock']
+
+// OpenTUI 0.8.1 introduced statically linked FFmpeg, even when the UI never plays video.
+// Check the installed platform package before bundling, independently of the PR diff.
+export function reviewOpenTuiNative(dir) {
+   const { license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+   if (license !== 'MIT') throw new Error(`Unreviewed OpenTUI license in ${dir}: ${license}`)
+   if (readdirSync(dir).some(file => /ffmpeg/i.test(file))) {
+      throw new Error(`OpenTUI in ${dir} includes FFmpeg notices. Review K22-DEP-02 before shipping.`)
+   }
+}
 
 function inventory(report) {
    const entries = new Map()

@@ -40,6 +40,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
+import { reviewOpenTuiNative } from './review-dependencies.mjs'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
@@ -168,6 +169,7 @@ if (args.tui) {
   for (const name of names) {
     const native = join(root, 'packages/tui/node_modules/@opentui', OPENTUI_NATIVE[name])
     if (!existsSync(native)) fail(`OpenTUI's native package @opentui/${OPENTUI_NATIVE[name]} is missing for ${name}`)
+    reviewOpenTuiNative(native)
   }
 }
 

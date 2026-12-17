@@ -47,6 +47,12 @@
          "minimumReleaseAge": "14 days"
       },
       {
+         "description": "Review OpenTUI native licenses separately. From 0.8.1 the binaries bundle LGPL FFmpeg.",
+         "matchPackageNames": ["@opentui/core", "@opentui/react"],
+         "groupName": "OpenTUI",
+         "dependencyDashboardApproval": true
+      },
+      {
          "description": "Workflow actions use the ci commit type.",
          "matchManagers": [
             "github-actions"

@@ -5,6 +5,13 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-17
+
+### Changed
+
+- The standalone binaries now use OpenTUI 0.8.0 to remove the bundled FFmpeg library. The terminal UI remains available through `qqq ui`.
+- Release builds check the native OpenTUI license and reject packages that include FFmpeg notices. Pull requests also check dependency changes for advisories and unapproved licenses.
+
 ## [1.3.1] - 2026-12-16
 
 This patch updates `@qrun-io/qqq-cli` to 1.3.1 and `@qrun-io/qqq-core` to 1.2.1.
