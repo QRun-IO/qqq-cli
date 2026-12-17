@@ -11176,6 +11176,7 @@ export interface components {
             drill?: components["schemas"]["DashboardsDrillV1"];
             kind?: string;
             message?: string;
+            recordLinks?: components["schemas"]["DashboardsRecordLinksV1"];
             rows?: string[][];
             subtitle?: string;
             title?: string;
@@ -11199,6 +11200,10 @@ export interface components {
         DashboardsOptionV1: {
             label?: string;
             value?: string;
+        };
+        DashboardsRecordLinksV1: {
+            primaryKeys?: string[];
+            tableName?: string;
         };
         DashboardsRequestV1: {
             action?: string;

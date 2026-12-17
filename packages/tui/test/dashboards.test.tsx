@@ -5,11 +5,44 @@
 
 import { beforeAll, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { DashboardSession, dashboardLines, loginFetch, type DashboardCard } from '@qrun-io/qqq-core'
+import { DashboardSession, dashboardLines, dashboardRecord, loginFetch, type DashboardCard } from '@qrun-io/qqq-core'
 import { TUI_CHANNEL, TuiClient } from '../src/client'
 import { command, isolate, press, startTui, waitFor } from './helpers'
 
 beforeAll(() => isolate())
+
+test('only explicit, aligned table records can open, even if the first column looks like a key', () => {
+  const card = { kind: 'table', rows: [['123'], ['456']], recordLinks: { tableName: 'orders', primaryKeys: ['A & 1', ''] } }
+  expect(dashboardRecord(card, 0)).toEqual({ tableName: 'orders', primaryKey: 'A & 1' })
+  expect(dashboardRecord(card, 1)).toBeUndefined()
+  expect(dashboardRecord({ ...card, rows: [['123']] }, 0)).toBeUndefined()
+  expect(dashboardRecord({ ...card, kind: 'pivot' }, 0)).toBeUndefined()
+  expect(dashboardRecord({ ...card, recordLinks: undefined }, 0)).toBeUndefined()
+})
+
+test('Enter opens the native record and Back retains the dashboard', async () => {
+  const h = await startTui()
+  try {
+    h.store.extensions.load({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.1.0' }] })
+    const client = h.store.client!
+    h.store.client = new TuiClient({ server: 'https://stub.invalid', fetch: (async (_url: unknown, _init: RequestInit) => Response.json({
+      title: 'Exceptions', state: 'a', actions: [], cards: [
+        { title: 'People', kind: 'table', rows: [['Example']], recordLinks: { tableName: 'person', primaryKeys: ['1'] } },
+      ],
+    })) as typeof fetch })
+    await command(h, 'dashboards')
+    expect(h.frame()).toContain('Example')
+    h.store.client = client
+    await press(h, () => h.setup.mockInput.pressEnter())
+    expect(h.store.screen).toMatchObject({ kind: 'record', tableName: 'person', primaryKey: '1' })
+    await press(h, () => h.setup.mockInput.pressEscape())
+    expect(h.store.screen?.kind).toBe('dashboards')
+    expect(h.frame()).toContain('Example')
+  } finally {
+    h.store.dispose()
+    h.setup.renderer.destroy()
+  }
+})
 
 const prompt = process.env.QQQ_DASHBOARD_ASSISTANT_PROMPT
 if (prompt) test('review a live Assistant draft and save it through the terminal panel', async () => {

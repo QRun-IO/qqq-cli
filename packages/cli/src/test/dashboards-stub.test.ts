@@ -12,11 +12,15 @@ test('direct dashboard commands reach a later page without inventing an open act
   const box = sandbox()
   const stub = await startStub([
     [/^GET \/version$/, () => ({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })],
+    [/^GET \/metaData$/, () => ({ tables: { order: { name: 'order', label: 'Order' } }, processes: {}, apps: {} })],
+    [/^GET \/metaData\/table\/order$/, () => ({ name: 'order', label: 'Order', primaryKeyField: 'id', fields: { id: { name: 'id', label: 'Id', type: 'INTEGER' } } })],
+    [/^GET \/table\/order\/10001$/, () => ({ record: { values: { id: 10001 }, recordLabel: 'Order 10001' } })],
     [/^POST \/qbit\/dashboards\/workspace$/, r => {
       const { action } = r.json as J
       if (action === 'detail:w' || String(action).startsWith('records:')) {
         const page = action === 'detail:w' ? 0 : Number(String(action).split(':')[1])
-        return { title: 'Rows', state: String(page), actions: [{ id: 'records:' + (page + 1), label: 'Next records' }] }
+        return { title: 'Rows', state: String(page), cards: [{ title: 'Exceptions', kind: 'table', rows: [['On hold'], ['Other']],
+          recordLinks: { tableName: 'order', primaryKeys: [page === 1 ? '10001' : '2', ''] } }], actions: [{ id: 'records:' + (page + 1), label: 'Next records' }] }
       }
       if (action === 'list') return { title: 'Library', state: 'first', actions: [{ id: 'next', label: 'Next' }] }
       if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', kind: 'text', actions: [{ id: 'open:z', label: 'Open' }] }] }
@@ -42,6 +46,10 @@ test('direct dashboard commands reach a later page without inventing an open act
     const detail = await run('detail', 'z', 'w', '--page', '13', '--filter', 'B', '--filter', 'scope2=Express')
     assert.equal(detail.code, 0, detail.stderr)
     assert.equal(JSON.parse(detail.stdout).state, '12')
+    const opened = await run('detail', 'z', 'w', '--page', '2', '--record', '1')
+    assert.equal(opened.code, 0, opened.stderr)
+    assert.equal(JSON.parse(opened.stdout).values.id, 10001)
+    assert.notEqual((await run('detail', 'z', 'w', '--record', '2')).code, 0)
     assert.notEqual((await run('list', '--page', '0')).code, 0)
   } finally {
     await stub.close()
