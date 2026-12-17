@@ -42,14 +42,37 @@ async function page(session: DashboardSession, options: PageOptions, gallery = f
   return session.screen!
 }
 
+function filters(screen: DashboardScreen) {
+  return screen.fields?.filter(field => /^scope\d*$/.test(field.key ?? '')) ?? []
+}
+
+const repeatFilter = (value: string, previous: string[] = []) => [...previous, value]
+const filterHelp = 'Repeat for multiple filters, e.g. --filter Region=West --filter Service=Express. See dashboards controls.'
+
+async function applyFilters(session: DashboardSession, requested?: string[]): Promise<DashboardScreen> {
+  if (!requested) return session.screen!
+  const fields = filters(session.screen!)
+  const selected: Record<string, string> = {}
+  for (const item of requested) {
+    const separator = item.indexOf('=')
+    const name = separator < 0 ? 'scope' : item.slice(0, separator)
+    const matches = fields.filter(field => field.key === name || field.label?.toLowerCase() === name.toLowerCase())
+    const key = matches[0]?.key
+    if (!key || matches.length !== 1 || Object.hasOwn(selected, key)) {
+      throw new UsageError('Specify each filter once using a key from dashboards controls.')
+    }
+    selected[key] = item.slice(separator + 1)
+  }
+  return session.step('filter', selected)
+}
+
 function lines(screen: DashboardScreen): string[] {
-  const scope = screen.view === 'board' && screen.fields?.find(f => f.key === 'scope')
-  const label = scope && scope.value && (scope.options?.find(o => o.value === scope.value)?.label ?? scope.value)
+  const applied = screen.view === 'board' ? filters(screen).filter(f => f.value) : []
   return [screen.title, screen.subtitle, screen.message, screen.asOf && 'Updated ' + screen.asOf,
-    scope && label ? dashboardText(scope.label) + ' · ' + dashboardText(label) : undefined].filter(Boolean).map(dashboardText).concat(
+    ...applied.map(f => dashboardText(f.label) + ' · ' + dashboardText(f.options?.find(o => o.value === f.value)?.label ?? f.value))].filter(Boolean).map(dashboardText).concat(
     (screen.cards ?? []).flatMap(card => {
       const id = card.actions?.find(a => /^(open|edit|detail|remove):/.test(a.id ?? ''))?.id
-      return ['', ...dashboardLines(card), ...(label && card.controlApplied === false ? ['Filter does not apply'] : []), ...(id ? ['ID ' + dashboardText(id.slice(id.indexOf(':') + 1))] : [])]
+      return ['', ...dashboardLines(card), ...(applied.length && card.controlApplied === false ? ['Filter does not apply'] : []), ...(id ? ['ID ' + dashboardText(id.slice(id.indexOf(':') + 1))] : [])]
     }))
 }
 
@@ -111,16 +134,16 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
   noun.command('controls <id>').description('List available filters and authorized values for show --filter.').action(async (id: string) => {
     const c = ctx()
     const session = await start(c, id)
-    const fields = session.screen?.fields?.filter(f => f.key === 'scope') ?? []
-    const rows = fields.flatMap(field => (field.options ?? [{ label: field.fieldType ?? field.type, value: '' }]).map(option => ({
-      filter: dashboardText(field.label), label: dashboardText(option.label), value: dashboardText(option.value),
+    const fields = filters(session.screen!)
+    const rows = fields.flatMap(field => (field.options?.length ? field.options : [{ label: field.fieldType ?? field.type, value: '' }]).map(option => ({
+      key: dashboardText(field.key), filter: dashboardText(field.label), label: dashboardText(option.label), value: dashboardText(option.value),
     })))
-    c.print({ data: fields, rows, columns: ['filter', 'label', 'value'] })
+    c.print({ data: fields, rows, columns: ['key', 'filter', 'label', 'value'] })
   })
-  noun.command('show <id>').description('Render cards at your current revision.').option('--filter <value>').action(async (id: string, opts: { filter?: string }) => {
+  noun.command('show <id>').description('Render cards at your current revision.').option('--filter <value>', filterHelp, repeatFilter).action(async (id: string, opts: { filter?: string[] }) => {
     const c = ctx()
     const session = await start(c, id)
-    show(c, opts.filter === undefined ? session.screen! : await session.step('filter', { scope: opts.filter }))
+    show(c, await applyFilters(session, opts.filter))
   })
   noun.command('create <name>').description('Create a private draft.').option('--description <text>').action(async (name: string, opts: { description?: string }) => {
     const c = ctx()
@@ -144,7 +167,7 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
   })
   for (const verb of ['add', 'edit']) noun.command(verb + ' <id> ' + (verb === 'add' ? '<source>' : '<widget>'))
     .description('Configure a widget on the draft. Use --preview to check the display first.')
-    .option('--set <key=value...>', 'title, display, category, series, measure, operation, filter, match, binding, section, width, unit, baseline, target, dateField, period, grain, zone, text or destination')
+    .option('--set <key=value...>', 'title, display, category, series, measure, operation, filter, match, binding, binding2, binding3, section, width, unit, baseline, target, dateField, period, grain, zone, text or destination')
     .option('--preview').action(async (id: string, source: string, opts: { set?: string[]; preview?: boolean }) => {
       const c = ctx()
       const session = await start(c, id)
@@ -162,16 +185,23 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
         if (at < 1) throw new UsageError('Expected --set key=value')
         return [pair.slice(0, at), pair.slice(at + 1)]
       }))
+      // Ask the registered process for dependent choices before submitting a new binding.
+      for (const key of Object.keys(values).filter(k => /^binding\d+$/.test(k)).sort((a, b) => a.length - b.length || a.localeCompare(b))) {
+        if (Object.hasOwn(session.values, key)) continue
+        const known = Object.fromEntries(Object.entries(values).filter(([k]) => k.startsWith('binding') && Object.hasOwn(session.values, k)))
+        await session.step('configure', known)
+        if (!Object.hasOwn(session.values, key)) throw new UsageError('Connect the preceding dashboard filters first.')
+      }
       show(c, await session.step(opts.preview ? 'preview' : 'save', values))
     })
-  noun.command('detail <id> <widget>').description('Show matching rows.').option('--page <number>').option('--filter <value>')
+  noun.command('detail <id> <widget>').description('Show matching rows.').option('--page <number>').option('--filter <value>', filterHelp, repeatFilter)
     .option('--row <label>', 'Limit to a displayed row group.').option('--column <label>', 'Limit to a displayed column group.')
-    .action(async (id: string, widget: string, opts: { page?: string; filter?: string; row?: string; column?: string }) => {
+    .action(async (id: string, widget: string, opts: { page?: string; filter?: string[]; row?: string; column?: string }) => {
       const target = Number(opts.page ?? '1')
-      if (!Number.isSafeInteger(target) || target < 1 || target > 10) throw new UsageError('Choose a page between 1 and 10.')
+      if (!Number.isSafeInteger(target) || target < 1) throw new UsageError('Choose a positive page number.')
       const c = ctx()
       const session = await start(c, id)
-      if (opts.filter !== undefined) await session.step('filter', { scope: opts.filter })
+      await applyFilters(session, opts.filter)
       const detail = await session.step('detail:' + widget)
       const selected: Record<string, string> = {}
       for (const [key, label] of [['rowGroup', opts.row], ['columnGroup', opts.column]] as const) {
@@ -181,7 +211,11 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
         selected[key] = matches[0]!.value!
       }
       if (Object.keys(selected).length) await session.step('drill', selected)
-      for (let i = 1; i < target; i++) await session.step('records:' + i)
+      if (target > 1 && session.actions().some(a => a.id === 'jump')) {
+        await session.step('jump', { recordPage: String(target) })
+      } else {
+        for (let i = 1; i < target; i++) await session.step('records:' + i)
+      }
       show(c, session.screen!)
     })
   for (const [verb, description] of Object.entries({

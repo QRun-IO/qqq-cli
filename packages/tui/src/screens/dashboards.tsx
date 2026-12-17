@@ -65,8 +65,8 @@ export class DashboardsScreen implements Screen {
     const initial = this.session.values[key] ?? ''
     const update = (value: string) => {
       this.session.values[key] = value
-      if (key === 'filter' && value !== initial && this.session.actions().some(a => a.id === 'configure')) {
-        this.session.values.match = ''
+      if ((key === 'filter' || /^binding\d+$/.test(key)) && value !== initial && this.session.actions().some(a => a.id === 'configure')) {
+        if (key === 'filter') this.session.values.match = ''
         void this.step('configure')
       }
       this.store.bump()
@@ -104,6 +104,14 @@ export class DashboardsScreen implements Screen {
       const label = f.options?.find(o => o.value === value)?.label ?? value
       rows.push({ text: '  ' + dashboardText(f.label) + '  ›  ' + dashboardText(label), key: 'field:' + f.key, action: () => this.edit(f) })
     }
+    const controls = this.session.isBoard ? screen.fields?.filter(f => /^scope\d*$/.test(f.key ?? '')) ?? [] : []
+    if (controls.some(f => f.value) && this.session.actions().some(a => a.id === 'filter')) rows.push({
+      key: 'clearFilters', text: '  Clear all filters',
+      action: () => {
+        for (const field of controls) this.session.values[field.key!] = ''
+        void this.step('filter')
+      },
+    })
     if (this.session.canToggleEdit) rows.push({
       key: 'editMode', text: this.session.editing ? '  Preview' : '  Edit dashboard', fg: theme().acc2,
       action: () => { this.session.editing = !this.session.editing; this.store.bump() },
@@ -113,7 +121,7 @@ export class DashboardsScreen implements Screen {
       rows.push({ text: '' })
       const [title, ...lines] = dashboardLines(card)
       rows.push({ text: title ?? '', bold: true, fg: theme().acc })
-      if (card.controlApplied === false && screen.fields?.some(f => f.key === 'scope' && f.value))
+      if (card.controlApplied === false && controls.some(f => f.value))
         rows.push({ text: 'Filter does not apply', fg: theme().dim })
       const detail = card.kind === 'kpi' && card.actions?.find(a => a.id?.startsWith('detail:'))
       for (const [i, text] of lines.entries()) rows.push({ text,

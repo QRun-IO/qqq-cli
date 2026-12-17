@@ -41,6 +41,40 @@ test('My Dashboards navigates a card, edits a field and renders the draft withou
   }
 })
 
+test('board shows both applied controls and clears them in a single action', async () => {
+  const h = await startTui()
+  const requests: unknown[] = []
+  try {
+    h.store.extensions.load({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })
+    h.store.client = new TuiClient({ server: 'https://stub.invalid', fetch: (async (_url: unknown, init: RequestInit) => {
+      const request = JSON.parse(String(init.body))
+      requests.push(request)
+      if (request.action === 'list') return Response.json({ title: 'Library', state: 'A', actions: [{ id: 'open:1', label: 'Dispatch' }] })
+      const filtered = request.action === 'open:1'
+      return Response.json({ title: 'Dispatch', state: 'B', view: 'board', fields: [
+        { key: 'scope', label: 'Region', type: 'text', value: filtered ? 'West' : '' },
+        { key: 'scope2', label: 'Service', type: 'text', value: filtered ? 'Express' : '' },
+      ], actions: [{ id: 'filter', label: 'Apply filters' }], cards: [
+        { title: 'Shipped', kind: 'kpi', rows: [[filtered ? '863' : '4340']] },
+      ] })
+    }) as typeof fetch })
+    await command(h, 'dashboards')
+    const input = h.setup.mockInput
+    const board = await press(h, () => input.pressEnter())
+    expect(board).toContain('West')
+    expect(board).toContain('Express')
+    expect(board).toContain('Clear all filters')
+    await press(h, () => input.pressArrow('down'))
+    await press(h, () => input.pressArrow('down'))
+    await press(h, () => input.pressEnter())
+    expect(requests.at(-1)).toEqual({ action: 'filter', state: 'B', values: { scope: '', scope2: '' } })
+    expect(h.frame()).not.toContain('Clear all filters')
+  } finally {
+    h.store.dispose()
+    h.setup.renderer.destroy()
+  }
+})
+
 // LiveClientsIT starts an isolated QQQ host and creates this draft through the built CLI.
 if (process.env.QQQ_DASHBOARD_TEST_URL) test('edit the shared CLI draft at 80x24 against QQQ', async () => {
   const server = process.env.QQQ_DASHBOARD_TEST_URL!

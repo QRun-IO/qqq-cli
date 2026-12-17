@@ -210,12 +210,13 @@ sharing with users and roles, draft history, preview and publication.
 qqq dashboards create "Dispatch"
 qqq dashboards list --search Dispatch --page 1
 qqq dashboards gallery "$id" --search Orders
-qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site --preview
-qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site
+qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site binding2=service --preview
+qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site binding2=service
 qqq dashboards controls "$id"
 qqq dashboards show "$id" --filter West
+qqq dashboards show "$id" --filter Site=West --filter Service=Express
 qqq dashboards edit "$id" "$widget" --set width=12
-qqq dashboards detail "$id" "$widget" --filter West --page 1
+qqq dashboards detail "$id" "$widget" --filter scope=West --filter scope2=Express --page 13
 qqq dashboards detail "$id" "$widget" --filter West --row Ready
 qqq dashboards detail "$id" "$pivot" --row Joliet --column Ready
 qqq dashboards add "$id" layout --set display=note "title=Shift notes" "text=Review open orders first."
@@ -227,7 +228,9 @@ qqq dashboards copy "$id" "My dispatch"
 ```
 
 Use the IDs from `list` and `show`. Source keys and available fields are application-specific.
-Use **Edit dashboard** to expose draft actions and **Preview** to return to reading. `controls` lists the labels and stable values for the current user. Pass the value to `--filter`. A fresh `show` without that option reads the original scope.
+Use **Edit dashboard** to expose draft actions and **Preview** to return to reading. Run `controls` to see the current user’s filter keys, labels and permitted values. Repeat `--filter key=value` to combine conditions. A unique label works in place of the key. A bare value selects the first filter. Omit filters to open the dashboard with all authorized values. In the TUI, choose **Clear all filters** to reset the selection.
+
+Matching records use 100-row pages. For example, page 13 starts at row 1,201 if there are that many matches. The CLI uses **Go to page** when the server offers it and follows **Next records** on older hosts.
 
 Hosts with a registered table can also use the ordinary process runner. For example, `qqq process run addToDashboard_orders --filter-json query.json --values "title=Order count" "name=My orders"` makes a private dashboard from an authorized QQQ query.
 

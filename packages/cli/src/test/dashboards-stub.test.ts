@@ -14,10 +14,15 @@ test('direct dashboard commands reach a later page without inventing an open act
     [/^GET \/version$/, () => ({ apiVersion: '1.8.0', extensions: [{ name: 'dashboards', version: '1.0.0' }] })],
     [/^POST \/qbit\/dashboards\/workspace$/, r => {
       const { action } = r.json as J
+      if (action === 'detail:w' || String(action).startsWith('records:')) {
+        const page = action === 'detail:w' ? 0 : Number(String(action).split(':')[1])
+        return { title: 'Rows', state: String(page), actions: [{ id: 'records:' + (page + 1), label: 'Next records' }] }
+      }
       if (action === 'list') return { title: 'Library', state: 'first', actions: [{ id: 'next', label: 'Next' }] }
       if (action === 'next') return { title: 'Library', state: 'last', actions: [], cards: [{ title: 'Later', kind: 'text', actions: [{ id: 'open:z', label: 'Open' }] }] }
-      return { title: 'Later', state: 'ready', view: 'board', actions: [{ id: 'filter', label: 'Apply' }],
-        fields: [{ key: 'scope', type: 'choice', label: 'Location', options: [{ value: '', label: 'All' }, { value: 'B', label: 'West' }] }] }
+      return { title: 'Later', state: 'ready', view: 'board', actions: [{ id: 'filter', label: 'Apply' }, { id: 'detail:w', label: 'View rows' }],
+        fields: [{ key: 'scope', type: 'choice', label: 'Location', options: [{ value: '', label: 'All' }, { value: 'B', label: 'West' }] },
+          { key: 'scope2', type: 'text', label: 'Service', value: '' }] }
     }],
   ])
   try {
@@ -30,6 +35,13 @@ test('direct dashboard commands reach a later page without inventing an open act
     assert.deepEqual(fields[0].options.map((o: J) => o.value), ['', 'B'])
     assert.equal((await run('show', 'z', '--filter', 'B')).code, 0)
     assert.notEqual((await run('show', 'z', '--filter', 'A')).code, 0)
+    assert.equal(fields[1].key, 'scope2')
+    assert.equal((await run('show', 'z', '--filter', 'Location=B', '--filter', 'Service=Express')).code, 0)
+    assert.deepEqual((stub.requests.at(-1)?.json as J).values, { scope: 'B', scope2: 'Express' })
+    assert.notEqual((await run('show', 'z', '--filter', 'scope=B', '--filter', 'Location=B')).code, 0)
+    const detail = await run('detail', 'z', 'w', '--page', '13', '--filter', 'B', '--filter', 'scope2=Express')
+    assert.equal(detail.code, 0, detail.stderr)
+    assert.equal(JSON.parse(detail.stdout).state, '12')
     assert.notEqual((await run('list', '--page', '0')).code, 0)
   } finally {
     await stub.close()
