@@ -5,6 +5,14 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-17
+
+### Added
+
+- Use `qqq dashboards` or My Dashboards in `qqq ui` to build and publish dashboards, share them with users or roles, and open matching records. The server supplies the available actions, data sources and filters.
+- Review the Assistant’s proposed widgets before saving a private draft. Use `qqq assistant review <id>` to reopen a proposal. Saving a draft leaves publication and sharing unchanged.
+- The terminal clients now use `@qrun-io/qqq-core` 1.3.0 and `@qrun-io/qqq-ui-api-client` 1.8.3 with the optional dashboards extension.
+
 ## [1.3.2] - 2026-12-17
 
 ### Changed
