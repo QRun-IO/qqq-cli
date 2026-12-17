@@ -15,7 +15,22 @@ import { promisify } from 'node:util'
 import { checkCodeQL } from './check-codeql.mjs'
 import { readGeneratedFile, writeGeneratedFile } from './generated-file.mjs'
 import { draftAssets, manifest } from './release-assets.mjs'
-import { reviewDependencies } from './review-dependencies.mjs'
+import { reviewDependencies, reviewOpenTuiNative } from './review-dependencies.mjs'
+
+test('binary builds reject OpenTUI with bundled FFmpeg or an unreviewed license', t => {
+   const dir = mkdtempSync(join(tmpdir(), 'opentui-'))
+   t.after(() => rmSync(dir, { recursive: true, force: true }))
+   const manifest = license => writeFileSync(join(dir, 'package.json'), JSON.stringify({ license }))
+   manifest('MIT')
+   reviewOpenTuiNative(dir)
+   manifest('MIT AND LGPL-2.1-or-later')
+   assert.throws(() => reviewOpenTuiNative(dir), /LGPL/)
+   manifest(undefined)
+   assert.throws(() => reviewOpenTuiNative(dir), /license/)
+   manifest('MIT')
+   writeFileSync(join(dir, 'LICENSE-FFMPEG'), '')
+   assert.throws(() => reviewOpenTuiNative(dir), /FFmpeg/)
+})
 
 test('dependency review compares versions and scopes and requires all three license reports', () => {
    const item = { package: { name: 'sample', purl: 'pkg:npm/sample@1' }, licenses: ['MIT'] }
