@@ -219,8 +219,9 @@ export class HomeScreen implements Screen {
         if (features.includes('durableJobs')) items.push({ label: 'Jobs', detail: this.work.get('jobs') ?? '…', run: () => void s.commands().run('jobs') })
         if (s.extensions.has('alerts')) items.push({ label: 'Notifications', detail: s.status.alerts !== undefined ? `${s.status.alerts} unread` : 'alerts extension', run: () => void s.commands().run('api --list') })
         if (s.extensions.has('collaboration')) items.push({ label: 'My work', detail: this.work.get('mywork') ?? '…' })
+        if (s.extensions.has('dashboards')) items.push({ label: 'My Dashboards', detail: 'Mine and shared with me', run: () => void s.commands().run('dashboards') })
         if (s.extensions.has('release-notes')) items.push({ label: "What's new", detail: `release notes ${s.extensions.get('release-notes')?.version ?? ''}`, run: () => void s.commands().run('api --list') })
-        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
+        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes', 'dashboards'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
         if (items.length) out.push({ id, title: PANEL_TITLES[id], grid: false, items })
       } else if (id === 'homeApp') {
         const home = this.homeAppName()

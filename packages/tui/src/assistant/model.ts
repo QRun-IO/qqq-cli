@@ -18,6 +18,8 @@
 
 import {
   answerDocument,
+  dashboardProposalChanges,
+  dashboardText,
   fitColumns,
   widgetToBlocks,
   type AssistantAnswer,
@@ -449,6 +451,7 @@ function renderPendingActionCard(
   const action = state?.action
   const records = render.records ?? action?.records ?? []
   const out: ChatLine[] = []
+  const dashboard = render.actionKind === 'save_dashboard'
   const topTitle = ` Proposed: ${render.summary || `${info.confirmLabel} ${render.tableLabel}`} `
   const topFill = Math.max(0, width - 2 - cellWidth(topTitle))
   const topText = topFill > 0
@@ -471,10 +474,14 @@ function renderPendingActionCard(
   const statusStyle: Seg['style'] = info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'err' : info.status === 'PENDING' || info.status === 'RUNNING' || info.status === 'PREPARING' ? 'warn' : 'dim'
   pushBoxText(statusText, statusStyle, info.status === 'EXECUTED' ? 'ok' : info.status === 'FAILED' ? 'error' : 'card')
 
-  for (const ch of render.changes) {
+  const preview = dashboard ? dashboardProposalChanges(render, action) : render.changes
+  if (dashboard && !preview.length && info.status === 'PENDING' && !state?.busy) {
+    pushBoxText(action || state?.error ? 'Details unavailable. Check access or request a fresh proposal.' : 'Loading details…', 'dim')
+  }
+  for (const ch of preview) {
     pushBoxSegs([
-      { text: `${ch.label}: `, style: 'dim' },
-      ch.value === null ? { text: '(empty)', style: 'dim' } : { text: ch.value },
+      { text: `${dashboardText(ch.label)}: `, style: 'dim' },
+      ch.value === null ? { text: '(empty)', style: 'dim' } : { text: dashboardText(ch.value) },
     ])
   }
 
@@ -511,13 +518,13 @@ function renderPendingActionCard(
     if (state?.busy) {
       controls.push({ text: '[ Working… ]', style: 'warn' })
     } else {
-      const confirmId = addTarget({ kind: 'action-confirm', exchangeIndex, render, label: info.confirmLabel })
+      if (!dashboard || preview.length) {
+        const label = dashboard ? 'Save draft' : info.confirmLabel
+        const confirmId = addTarget({ kind: 'action-confirm', exchangeIndex, render, label })
+        controls.push({ text: `[ ${label} ]`, style: info.deletes ? 'buttonErr' : 'buttonOk', target: confirmId }, { text: '  ' })
+      }
       const cancelId = addTarget({ kind: 'action-cancel', exchangeIndex, render, label: 'Cancel' })
-      controls.push(
-        { text: `[ ${info.confirmLabel} ]`, style: info.deletes ? 'buttonErr' : 'buttonOk', target: confirmId },
-        { text: '  ' },
-        { text: '[ Cancel ]', style: 'button', target: cancelId },
-      )
+      controls.push({ text: '[ Cancel ]', style: 'button', target: cancelId })
     }
   }
   if (resultHref) {

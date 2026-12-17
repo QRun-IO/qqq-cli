@@ -25,6 +25,48 @@ const TURN = sse([
   { type: 'message.end', messageId: 2, status: 'COMPLETE' },
 ])
 
+test('dashboard drafts use current action details and never replay stale values or approve on ask', async () => {
+  const card = { id: 52, status: 'PENDING', toolName: 'save_dashboard', tableName: 'myDashboard', summary: 'Create a private dashboard draft' }
+  const changes = [{ field: 'name', label: 'Dashboard', value: 'Weekly orders' },
+    { field: 'widget0', label: 'Add widget', value: 'Source = report:dispatch:byStatus' },
+    { field: 'widget1', label: 'Add widget', value: 'Source = api:exceptions' }]
+  const stream = sse([
+    { type: 'message.start', turnId: 6, conversationId: 12, messageId: 3 },
+    { type: 'tool.result', messageId: 3, toolCallId: 'p', name: 'save_dashboard', outcome: 'OK',
+      render: { ...card, type: 'pending_action', actionId: 52, actionKind: 'save_dashboard', toolName: 'create_record',
+        tableLabel: 'My Dashboards', changes: [{ field: 'name', label: 'Dashboard', value: 'Stale values' }] } },
+    { type: 'message.end', messageId: 3, status: 'COMPLETE' },
+  ])
+  let reviews = 0
+  const stub = await startStub([
+    [/^GET \/version$/, () => ({ apiVersion: '1.13.0', supportedMajorVersions: [1], extensions: [{ name: 'assistant', version: '1.11.0' }] })],
+    [/^GET \/assistant\/config$/, () => ({ enabled: true, features: { pendingActions: true, writes: false } })],
+    [/^POST \/assistant\/conversations$/, () => ({ id: 12, status: 'ACTIVE' })],
+    [/^POST \/assistant\/conversations\/12\/turns$/, () => new StubResponse(200, stream, { 'content-type': 'text/event-stream' })],
+    [/^GET \/assistant\/actions\/52$/, () => ({ ...card, changes: ++reviews === 1 ? changes : [] })],
+  ])
+  const box = sandbox()
+  try {
+    const ask = () => runCli(['--server', stub.url, '-O', 'table', 'assistant', 'ask', 'Weekly orders'], { ...box.env, QQQ_TOKEN: 't' })
+    const first = await ask()
+    assert.equal(first.code, 0, first.stderr)
+    assert.match(first.stdout, /Weekly orders/)
+    assert.match(first.stdout, /report:dispatch:byStatus/)
+    assert.match(first.stdout, /api:exceptions/)
+    assert.match(first.stdout, /qqq assistant confirm 52/)
+    assert.doesNotMatch(first.stdout, /Stale values/)
+    const denied = await ask()
+    assert.equal(denied.code, 0, denied.stderr)
+    assert.match(denied.stdout, /Details unavailable/)
+    assert.match(denied.stdout, /qqq assistant reject 52/)
+    assert.doesNotMatch(denied.stdout, /Stale values|Weekly orders|qqq assistant confirm/)
+    assert.equal(reviews, 2)
+  } finally {
+    await stub.close()
+    box.dispose()
+  }
+})
+
 describe('qqq assistant against a stub', () => {
   let stub: Stub
   let box: ReturnType<typeof sandbox>

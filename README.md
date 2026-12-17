@@ -199,6 +199,45 @@ for them (qbit-printing 2.1 `registerAll` enables every table). For local testin
 
 [TRY-IT.md](TRY-IT.md) walks through every command against the sample server.
 
+## My Dashboards
+
+On servers with the `dashboards` extension, use `qqq dashboards browse` to open the guided library.
+In `qqq ui` select **My Dashboards** under Work or type `:dashboards`. Enter opens a field,
+action or data row. Choice lists filter as you type. The same workspace provides private copies,
+sharing with users and roles, draft history, preview and publication.
+
+```sh
+qqq dashboards create "Dispatch"
+qqq dashboards list --search Dispatch --page 1
+qqq dashboards gallery "$id" --search Orders
+qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site binding2=service --preview
+qqq dashboards add "$id" table:orders --set "title=Orders by stage" display=bar category=stage binding=site binding2=service
+qqq dashboards controls "$id"
+qqq dashboards show "$id" --filter West
+qqq dashboards show "$id" --filter Site=West --filter Service=Express
+qqq dashboards edit "$id" "$widget" --set width=12
+qqq dashboards detail "$id" "$widget" --filter scope=West --filter scope2=Express --page 13
+qqq dashboards detail "$id" "$widget" --filter West --row Ready
+qqq dashboards detail "$id" "$pivot" --row Joliet --column Ready
+qqq dashboards add "$id" layout --set display=note "title=Shift notes" "text=Review open orders first."
+qqq dashboards add "$id" table:orders --set display=progress "title=Shipments" target=1000
+qqq dashboards add "$id" table:orders --set display=line "title=Orders this month" category=placedAt grain=day dateField=placedAt period=month zone=America/Chicago
+qqq dashboards publish "$id"
+qqq dashboards share "$id" role "$role" viewer
+qqq dashboards copy "$id" "My dispatch"
+```
+
+Use the IDs from `list` and `show`. Source keys and available fields are application-specific.
+Use **Edit dashboard** to expose draft actions and **Preview** to return to reading. Run `controls` to see the current user’s filter keys, labels and permitted values. Repeat `--filter key=value` to combine conditions. A unique label works in place of the key. A bare value selects the first filter. Omit filters to open the dashboard with all authorized values. In the TUI, choose **Clear all filters** to reset the selection.
+
+Matching records use 100-row pages. For example, page 13 starts at row 1,201 if there are that many matches. The CLI uses **Go to page** when the server offers it and follows **Next records** on older hosts.
+
+Hosts with a registered table can also use the ordinary process runner. For example, `qqq process run addToDashboard_orders --filter-json query.json --values "title=Order count" "name=My orders"` makes a private dashboard from an authorized QQQ query.
+
+Use `--json` for the full response. For automated publication, review the output of `qqq dashboards show "$id" --json` and retain its `state` unchanged. Then run `qqq dashboards publish "$id" --if-state "$reviewed_state" --yes`. If another editor saved a change, review the new draft before publishing.
+`add` and `edit` only save drafts. Publishing requests a review of the latest draft and submits
+that revision. Access grants do not grant access to the underlying records.
+
 ## The terminal UI in 60 seconds
 
 `qqq ui` opens a classic full-screen terminal UI on the same profiles and sign-ins as the CLI:
@@ -363,3 +402,9 @@ a generated-code drift check on every push; it publishes nothing ([`docs/ci-lane
 - Bugs and feature requests: [issues](https://github.com/QRun-IO/qqq-cli/issues).
 
 Licensed under the [Apache License 2.0](LICENSE). QQQ itself is a separate project with its own license.
+
+## Dashboard quick start
+
+On a server advertising `dashboards`, run `qqq dashboards browse` to open the interactive library or `qqq dashboards list --json` for scripts. The full-screen terminal UI uses the same authenticated workspace. Save a draft, review the revision and publish it when ready for viewers. Data is always read with the caller's permissions.
+
+**Target tier** Product · [KofTwentyTwo standards 1.2.1](https://git.kof22.com/KofTwentyTwo/standards) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)

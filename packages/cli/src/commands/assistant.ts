@@ -13,7 +13,7 @@
 
 import type { Command } from 'commander'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
-import { answerDocument, assistantContextFor, describeAssistantConfig, linkTargetKey, markdownText, parseAppHref, parseMarkdown, type AssistantAnswer, type MdInline } from '@qrun-io/qqq-core'
+import { answerDocument, dashboardProposalChanges, dashboardText, assistantContextFor, describeAssistantConfig, linkTargetKey, markdownText, parseAppHref, parseMarkdown, type AssistantAnswer, type MdInline } from '@qrun-io/qqq-core'
 import { io, type Context, UsageError } from '../context.js'
 import { positiveInt, type Json } from './shared.js'
 
@@ -157,12 +157,26 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
       }
       if (answer.pendingActions?.length) {
         io.out('\nPending actions\n')
+        const unavailable = new Set<number>()
+        for (const proposal of answer.pendingActions) {
+          if (proposal.actionKind !== 'save_dashboard') continue
+          const current = await assistant.getAction(proposal.actionId)
+          const changes = dashboardProposalChanges(proposal, current)
+          io.out('Dashboard draft #' + proposal.actionId + '\n')
+          if (!changes.length) {
+            unavailable.add(proposal.actionId)
+            io.out('Details unavailable. Check your access or request a fresh proposal.\n')
+          }
+          for (const change of changes) {
+            io.out('  ' + dashboardText(change.label) + ' · ' + dashboardText(change.value ?? '') + '\n')
+          }
+        }
         c.print({
           data: answer.pendingActions,
           rows: answer.pendingActions.map((p) => ({
             id: p.actionId,
             action: p.summary,
-            confirm: `qqq assistant confirm ${p.actionId}`,
+            confirm: unavailable.has(p.actionId) ? '' : `qqq assistant confirm ${p.actionId}`,
             reject: `qqq assistant reject ${p.actionId}`,
           })),
           columns: ['id', 'action', 'confirm', 'reject'],
@@ -175,6 +189,25 @@ export function registerAssistant(noun: Command, ctx: () => Context): void {
       }
       const seconds = answer.elapsedMs === undefined ? '' : `${(answer.elapsedMs / 1000).toFixed(1)} s, `
       c.note(`(${seconds}conversation ${answer.conversationId}; continue with: qqq assistant ask -c ${answer.conversationId} "...")`)
+    })
+
+  noun.command('review <actionId>')
+    .description('Review a proposed change with your current permissions without confirming it.')
+    .action(async (rawId: string) => {
+      const c = ctx()
+      const id = positiveInt(rawId, '<actionId>')
+      const action = await (await c.assistant()).getAction(id)
+      if (action.id !== id) throw new UsageError('The server returned a different proposal.')
+      if (c.format !== 'table' && c.format !== 'text') {
+        c.print({ data: action })
+        return
+      }
+      io.out(dashboardText('#' + id + ' · ' + action.status + ' · ' + action.summary) + '\n')
+      if (action.status !== 'PENDING') return
+      if (!action.changes?.length) io.out('Details unavailable. Check your access or request a fresh proposal.\n')
+      for (const change of action.changes ?? []) {
+        io.out(dashboardText(change.label) + ' · ' + dashboardText(change.value ?? '') + '\n')
+      }
     })
 
   noun.command('confirm <actionId>')
