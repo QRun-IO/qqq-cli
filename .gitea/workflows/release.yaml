@@ -1,13 +1,8 @@
 # Copyright 2026 QRun.IO, Inc.
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 #
-# Release on a v<CLI version> tag (docs/release-runbook.md):
-#   linux    scripts/release.mjs gate; linux-x64, linux-arm64, darwin-x64 binaries (cross); draft Gitea release
-#            (no musl builds: bun installs no OpenTUI musl native package on a glibc host)
-#   macos    native darwin-arm64 binary, built and smoke-tested on the macOS runner
-#   windows  native windows-x64 binary, built and smoke-tested on the Windows runner
-#   publish  SHA256SUMS; publish the release and check its downloads; the four npm packages to the
-#            QRun-IO Gitea npm registry; for a final version pull requests to the Homebrew tap and the Scoop bucket
+# The build jobs upload only to a draft. Isolated workers sign the native
+# files, then attest and verify the complete release before publication.
 name: release
 on:
   push:
@@ -29,7 +24,7 @@ jobs:
     needs: checks
     permissions:
       contents: write
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-node.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-node.yaml@a972275a1478d763ce8abd11584b366c85199bf9
     with:
       node-version: '22.23.4'
       version-file: packages/cli/package.json
@@ -41,19 +36,35 @@ jobs:
         chmod +x "$bun_dir/bun-linux-x64-baseline/bun"
         export PATH="$bun_dir/bun-linux-x64-baseline:$PATH"
         node scripts/release.mjs --skip-install --skip-binaries
-        node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64,darwin-x64
+        node scripts/build-binaries.mjs --no-build --targets linux-x64,linux-arm64
         scripts/verify-binary.sh dist/qqq-linux-x64
+        tools=$(mktemp -d)
+        curl -fsSLo "$tools/trivy.tgz" https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz
+        echo "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0  $tools/trivy.tgz" | sha256sum -c -
+        tar -xzf "$tools/trivy.tgz" -C "$tools" trivy
+        curl -fsSLo "$tools/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
+        echo "bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  $tools/cyclonedx" | sha256sum -c -
+        chmod +x "$tools/cyclonedx"
+        mkdir "$tools/graph"
+        cp package-lock.json package.json "$tools/graph/"
+        mkdir "$tools/graph/tui"
+        cp packages/tui/bun.lock packages/tui/package.json "$tools/graph/tui/"
+        "$tools/trivy" fs --offline-scan --no-progress --format cyclonedx --output "$tools/graph.json" "$tools/graph"
+        sbom="/tmp/$PROJECT-$VERSION-native.cdx.json"
+        "$tools/cyclonedx" convert --input-file "$tools/graph.json" --input-format json --output-file "$sbom" --output-format json --output-version v1_6
+        "$tools/cyclonedx" validate --input-file "$sbom" --input-format json --input-version v1_6 --fail-on-errors
+        node -e 'if (!require(process.argv[1]).components.some(c => c.group === "@opentui")) throw Error("Missing OpenTUI dependency")' "$sbom"
       packages: |
         packages/ui-api-client
         packages/core
-        packages/conformance
         packages/cli
       release-files: |
         dist/qqq-linux-x64
         dist/qqq-linux-arm64
-        dist/qqq-darwin-x64
+        /tmp/qqq-cli-*-native.cdx.json
+      verified-draft: true
       publish-release: false
-      # Unchanged workspace versions are immutable. The final job publishes just the new ones.
+      # Conformance 1.6.1 is immutable and already published.
       publish-npm: false
 
   macos:
@@ -65,7 +76,7 @@ jobs:
     env:
       CI: 'true'
     outputs:
-      sums: ${{ steps.attach.outputs.sums }}
+      hashes: ${{ steps.attach.outputs.hashes }}
     steps:
       - uses: builtin:checkout
         with:
@@ -87,7 +98,7 @@ jobs:
           echo "$tools/bun-darwin-aarch64" >> "$GITHUB_PATH"
           echo "TOOLS_DIR=$tools" >> "$GITHUB_ENV"
 
-      - name: Build, test, darwin-arm64 binary
+      - name: Build and test the macOS binaries
         shell: bash
         run: |
           set -euo pipefail
@@ -96,7 +107,7 @@ jobs:
           npm run build
           npm test
           npm run lint
-          node scripts/build-binaries.mjs --no-build --host
+          node scripts/build-binaries.mjs --no-build --targets darwin-arm64,darwin-x64
           scripts/verify-binary.sh dist/qqq-darwin-arm64
 
       - name: Attach to the draft release
@@ -104,7 +115,7 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ github.token }}
-        run: node scripts/release-assets.mjs qqq-darwin-arm64
+        run: node scripts/release-assets.mjs macos
 
       - name: Remove the tools
         if: always()
@@ -120,7 +131,7 @@ jobs:
     env:
       CI: 'true'
     outputs:
-      sums: ${{ steps.attach.outputs.sums }}
+      hashes: ${{ steps.attach.outputs.hashes }}
     steps:
       - uses: builtin:checkout
         with:
@@ -167,15 +178,28 @@ jobs:
         shell: pwsh
         env:
           TOKEN: ${{ github.token }}
-        run: node scripts/release-assets.mjs qqq-windows-x64.exe
+        run: node scripts/release-assets.mjs windows
 
       - name: Remove the tools
         if: always()
         shell: pwsh
         run: if ($env:TOOLS_DIR) { Remove-Item -Recurse -Force $env:TOOLS_DIR -ErrorAction SilentlyContinue }
 
-  publish:
+  native:
     needs: [linux, macos, windows]
+    permissions:
+      actions: read
+      contents: write
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-native.yaml@0371a8d2e1cd22ffd22d91616065b1d9465b0f55
+    with:
+      manifest-sha256: ${{ needs.linux.outputs.manifest-sha256 }}
+      macos-hashes: ${{ needs.macos.outputs.hashes }}
+      windows-hashes: ${{ needs.windows.outputs.hashes }}
+
+  finalize:
+    needs: [linux, native]
+    outputs:
+      manifest-sha256: ${{ steps.final.outputs.manifest-sha256 }}
     permissions:
       contents: write
     runs-on: container-build
@@ -192,66 +216,51 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify draft binaries and SBOM, then complete SHA256SUMS
+      - name: Verify signed binaries and tarballs and complete the draft
+        id: final
         env:
           TOKEN: ${{ github.token }}
-          MACOS_SUMS: ${{ needs.macos.outputs.sums }}
-          WINDOWS_SUMS: ${{ needs.windows.outputs.sums }}
-          HAS_PUBLISHER: ${{ secrets.PACKAGES_TOKEN != '' }}
+          BUILDER_SHA256: ${{ needs.linux.outputs.manifest-sha256 }}
+          MACOS_HASHES: ${{ needs.native.outputs.macos }}
+          WINDOWS_HASHES: ${{ needs.native.outputs.windows }}
         run: node scripts/release-assets.mjs finalize
 
-      - name: Publish the release and check the downloads
-        env:
-          TOKEN: ${{ github.token }}
+  attest:
+    needs: finalize
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.finalize.result == 'success'
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-attest.yaml@a972275a1478d763ce8abd11584b366c85199bf9
+    with:
+      manifest-sha256: ${{ needs.finalize.outputs.manifest-sha256 }}
+      publish: true
+
+  packaging:
+    needs: [finalize, attest]
+    if: needs.attest.result == 'success' && !contains(github.ref_name, '-')
+    permissions:
+      contents: read
+    runs-on: container-build
+    timeout-minutes: 15
+    container:
+      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
+      volumes:
+        - /var/lib/gitea-job-workspace:${{ github.workspace }}
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Offer verified Homebrew and Scoop files without modifying the release
         shell: bash
+        env:
+          EXPECTED: ${{ needs.finalize.outputs.manifest-sha256 }}
+          PACKAGES_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          prerelease=false; [[ $VERSION == *-* ]] && prerelease=true
-          curl -fsS -o /dev/null -X PATCH -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' \
-            -d "{\"draft\":false,\"prerelease\":$prerelease}" "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
-          # What users download (the formula, the manifest, install.sh) must match SHA256SUMS.
-          cd "$(dirname "$SUMS_FILE")"
-          curl -fsSL -o published.txt "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/SHA256SUMS"
-          cmp SHA256SUMS published.txt
-          while read -r _ file; do
-            curl -fsSL -o "$file" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file"
-          done < SHA256SUMS
-          sha256sum --check --strict SHA256SUMS
-          echo "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
-
-      - name: Publish the npm packages
-        env:
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z ${PACKAGES_TOKEN:-} ]]; then echo "PACKAGES_TOKEN is empty"; exit 1; fi
-          npm ci
-          npm run build
-          registry="$GITHUB_SERVER_URL/api/packages/$GITHUB_REPOSITORY_OWNER/npm/"
-          export NPM_CONFIG_USERCONFIG=/tmp/publish.npmrc
-          # npm expands the literal token variable when reading the file.
-          # shellcheck disable=SC2016
-          printf '//%s:_authToken=${PACKAGES_TOKEN}\n@qrun-io:registry=%s\n' "${registry#*://}" "$registry" > "$NPM_CONFIG_USERCONFIG"
-          # In dependency order. A version already in the registry is left alone (versions are immutable),
-          # so a release republishes nothing that did not change; each package's own version picks its dist-tag.
-          for dir in packages/ui-api-client packages/core packages/conformance packages/cli; do
-            name=$(node -p "require('./$dir/package.json').name")
-            version=$(node -p "require('./$dir/package.json').version")
-            if npm view "$name@$version" version --registry "$registry" > /dev/null 2>&1; then
-              echo "$name@$version is already published; skipped"; continue
-            fi
-            tag=latest; [[ $version == *-* ]] && tag=next
-            (cd "$dir" && npm publish --registry "$registry" --tag "$tag")
-            echo "Published $name@$version ($tag): $(npm view "$name@$version" version --registry "$registry")"
-          done
-
-      - name: Homebrew tap and Scoop bucket (pull requests)
-        # Final versions: branch release/qqq-<version> and a pull request "qqq <version>" in QRun-IO/homebrew-tap
-        # and QRun-IO/scoop-bucket (PACKAGES_TOKEN); a human merges. Prereleases, or a refused push, attach
-        # qqq.rb / qqq.json to the release instead. Never fails the release.
-        shell: bash
-        env:
-          TOKEN: ${{ github.token }}
-          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-        run: bash scripts/publish-packaging.sh
+          export VERSION=${GITHUB_REF_NAME#v}
+          export SUMS_FILE=/tmp/SHA256SUMS
+          curl -fsS -o "$SUMS_FILE" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SHA256SUMS"
+          echo "$EXPECTED  $SUMS_FILE" | sha256sum --check --strict
+          bash scripts/publish-packaging.sh
