@@ -1,5 +1,7 @@
 # qqq
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/QRun-IO/qqq-cli/badge)](https://scorecard.dev/viewer/?uri=github.com/QRun-IO/qqq-cli)
+
 `qqq` is the command-line client and full-screen terminal UI for [QQQ](https://github.com/QRun-IO/qqq)
 applications. It talks to a QQQ server only through the **UI API** (`/qqq/v1`), the same API the web UI
 uses, so apps, tables, fields, processes, widgets and extensions all come from the server's metadata and
