@@ -61,7 +61,7 @@ prerelease: npm dist-tag `next` for prerelease packages, a Gitea prerelease, and
    npm and Bun graphs. The manifest digest comes from the builder before upload.
 3. **macos** builds both Darwin targets. **windows** builds the Windows executable.
    Both build jobs stage unsigned files in the private draft and return their
-   hashes. The [native signing workers](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/branch/main/docs/release-native.md)
+   hashes. The [native signing workers](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/commit/14a49f372a6da0ae13ef95d4c7cf07278b27bc5a/docs/release-native.md)
    verify those hashes, sign the files, check the results and remove temporary files.
 4. **finalize** verifies the original manifest and the signed native hashes, then
    generates the Homebrew and Scoop files from the signed digests. It replaces
@@ -96,8 +96,8 @@ and merges each PR. Never append files to a published release.
 
 ## 5. Signing prerequisites
 
-Follow the [owner deployment and staging procedure](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/commit/a972275a1478d763ce8abd11584b366c85199bf9/docs/release-owner.md).
-The Windows worker needs timestamped Azure Artifact Signing. Both macOS
+Follow the [shared package verification procedure](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/commit/14a49f372a6da0ae13ef95d4c7cf07278b27bc5a/docs/release-attest.md).
+The npm packages can use the protected Cosign worker. The Windows worker needs timestamped Azure Artifact Signing. Both macOS
 executables require Developer ID, accepted notarization and Gatekeeper
 verification. Qualify these on the actual OS workers. Verify the signed
 provenance and inventories using the independently published public key and
