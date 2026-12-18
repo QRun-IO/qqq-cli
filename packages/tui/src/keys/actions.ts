@@ -91,11 +91,7 @@ export const ACTIONS = {
   },
   'meta.refresh': {
     unavailable: (s) => s.client ? undefined : 'not connected',
-    run: (s) => s.run(s.client!.metaData(true), (m) => {
-      s.setMeta(m)
-      s.client!.clearCaches()
-      s.flash('metadata refreshed')
-    }),
+    run: (s) => s.reloadMetadata(),
   },
   'grid.views': {
     unavailable: (s) => grid(s) ? undefined : 'saved views work on a table grid',

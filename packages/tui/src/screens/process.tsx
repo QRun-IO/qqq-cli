@@ -3,9 +3,11 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { BACK, adHocControls, FormSession, fetchProcessRecords, dateTimesToUtc, defaultTimeZone, isInstant, utcToLocalInput, ProcessError, checkInputRecords, downloadProcessFile, runProcess, safeFileName, saveDownload, screenToText, stripTags, type FieldMeta, type FieldValues, type ProcessMeta, type ProcessStep, type QueryFilter, type ScreenBlock } from '@qrun-io/qqq-core'
+import { BACK, summaryRecords, type SummaryRecord, studioProcessPublished, processRows, type ProcessRows, adHocControls, FormSession, fetchProcessRecords, dateTimesToUtc, defaultTimeZone, isInstant, utcToLocalInput, ProcessError, checkInputRecords, downloadProcessFile, runProcess, safeFileName, saveDownload, screenToText, stripTags, studioText, type FieldMeta, type FieldValues, type ProcessMeta, type ProcessStep, type QueryFilter, type ScreenBlock } from '@qrun-io/qqq-core'
+import { wrap as wrapCells } from '../assistant/model'
 import { saveFile } from '../overlays/files-helpers'
 import { ChoiceOverlay } from '../overlays/basic'
+import { openRecord } from '../nav'
 import { blockLines, tableLines } from '../widgets'
 import type { Key } from '../keys'
 import { charOf } from '../keys'
@@ -35,7 +37,7 @@ export interface ProcessOptions {
   values?: FieldValues
 }
 
-type Phase = 'starting' | 'form' | 'review' | 'running' | 'done' | 'error' | 'cancelled'
+type Phase = 'starting' | 'form' | 'review' | 'inspect' | 'running' | 'done' | 'error' | 'cancelled'
 
 /**
  * A process wizard over the kernel's runProcess: each step's form through a FormSession (the
@@ -50,6 +52,8 @@ export class ProcessScreen implements Screen {
   step?: ProcessStep
   stepValues: FieldValues = {}
   editor?: FormEditor
+  private builders: ProcessRows[] = []
+  private changedRows = false
   reviewChoice = 0
   progress: { message?: string; current?: number; total?: number } = {}
   stepStarted = Date.now()
@@ -62,6 +66,10 @@ export class ProcessScreen implements Screen {
   private cancelled = false
   /** The current step's screen (help, HTML, view values, records, widgets, downloads) as text lines, from the kernel. */
   screenLines: string[] = []
+  private resultRecords: SummaryRecord[] = []
+  private viewTop = 0
+  private viewHeight = 1
+  private wrapped?: { width: number; lines: string[] }
   backStep?: string
   /** A scanner-format step: no heading or action bar; Enter in an input submits. */
   scanner = false
@@ -92,7 +100,7 @@ export class ProcessScreen implements Screen {
   }
 
   dirty(): boolean {
-    return this.phase === 'form' && (this.editor?.dirty() ?? false)
+    return this.phase === 'form' && (this.changedRows || !!this.editor?.dirty())
   }
 
   capturesText(): boolean {
@@ -164,6 +172,7 @@ export class ProcessScreen implements Screen {
     this.cancelled = false
     this.processUUID = undefined
     this.result = undefined
+    this.resultRecords = []
     this.error = undefined
     this.log = []
     this.started = Date.now()
@@ -186,6 +195,7 @@ export class ProcessScreen implements Screen {
         stepTimeoutMillis: 0,
         pollMillis: 250,
         always: true,
+        screen: { widgets: this.store.meta?.widgets },
         onProgress: (e) => {
           if (e.phase === 'init') this.note('starting')
           else if (e.phase === 'step') {
@@ -216,8 +226,10 @@ export class ProcessScreen implements Screen {
     work().then((outcome) => {
       this.closeProgress()
       if (outcome.lastScreen) this.showScreen(outcome.lastScreen)
+      this.resultRecords = summaryRecords(outcome.lastScreen ?? [])
       this.result = { values: outcome.values, lastStep: outcome.lastStep }
       this.phase = 'done'
+      if (studioProcessPublished(this.processName, outcome.values)) this.store.reloadMetadata()
       this.finished = Date.now()
       history.record(this.store, processEvent(this.store, this.processName, 'complete', this.cliEquivalent(), this.finished - this.started))
       this.note('complete')
@@ -240,6 +252,8 @@ export class ProcessScreen implements Screen {
   /** Turns the kernel's screen blocks into lines (tables aligned, widgets drawn) and notes downloads. */
   showScreen(blocks: ScreenBlock[]): void {
     this.blocks = blocks
+    this.viewTop = 0
+    this.wrapped = undefined
     this.recordsSkip = 0
     this.recordsPage = 0
     this.renderScreen()
@@ -295,14 +309,16 @@ export class ProcessScreen implements Screen {
   }
 
   /** The runner's provider: shows the step and resolves when the person submits it. */
-  private provide(step: ProcessStep, fields: FieldMeta[], values: FieldValues, serverValues: FieldValues): Promise<FieldValues> {
+  private async provide(step: ProcessStep, fields: FieldMeta[], values: FieldValues, serverValues: FieldValues): Promise<FieldValues> {
     this.step = step
+    this.builders = processRows(this.blocks)
+    this.changedRows = false
     this.stepValues = { ...serverValues, ...values }
     const types = (step.components ?? []).map((c) => c.type)
-    if (types.includes('VALIDATION_REVIEW_SCREEN') && !fields.length) {
+    if (types.includes('VALIDATION_REVIEW_SCREEN') && !fields.length && !this.builders.length) {
       this.phase = 'review'
       this.reviewChoice = this.stepValues.validationSummary ? 1 : 0
-    } else if (!fields.length && adHocControls(step, this.stepValues).buttons.some((b) => b.actionCode)) {
+    } else if (!fields.length && !this.builders.length && adHocControls(step, this.stepValues).buttons.some((b) => b.actionCode)) {
       // an ad hoc widget with buttons only: the chosen button's actionCode is the step's answer
       this.buttons = adHocControls(step, this.stepValues).buttons.filter((b) => b.actionCode)
       this.phase = 'form'
@@ -317,17 +333,24 @@ export class ProcessScreen implements Screen {
           resolve({ actionCode: code })
         })
       })
-    } else if (fields.length) {
+    } else if (fields.length || this.builders.length) {
       const client = this.store.client!
       const local = { ...values }
       for (const f of fields) if (f.type === 'DATE_TIME' && isInstant(local[f.name])) local[f.name] = utcToLocalInput(String(local[f.name]), defaultTimeZone())
       const session = new FormSession({ baseUrl: client.server, fetch: this.fetchFor(), scope: { process: this.processName }, fields, initialValues: local })
+      for (const builder of this.builders) await builder.attach(session, values[builder.config.output])
+      if (this.cancelled) throw new Cancelled()
       this.scanner = String(step.format ?? '').toLowerCase() === 'scanner'
       const controls = adHocControls(step, this.stepValues)
       this.buttons = controls.buttons.filter((b) => b.actionCode)
       const enterSubmits = this.scanner || controls.inputs.some((i) => i.submitOnEnter)
-      this.editor = new FormEditor(this.store, session, session.promptOrder(fields.map((f) => f.name)), { bulkEdit: types.includes('BULK_EDIT_FORM'), ...(enterSubmits ? { submitOnEnter: () => this.submit() } : {}) })
+      this.editor = new FormEditor(this.store, session, session.promptOrder(session.order), { bulkEdit: types.includes('BULK_EDIT_FORM'), ...(enterSubmits ? { submitOnEnter: () => this.submit() } : {}) })
       this.phase = 'form'
+    } else if (this.multilineView()) {
+      // A review may precede a separate approval form. Wait for the user to read it.
+      this.phase = 'inspect'
+      this.editor = undefined
+      this.buttons = []
     } else {
       // nothing to ask (a view step that is not the last): continue
       return Promise.resolve({})
@@ -355,6 +378,12 @@ export class ProcessScreen implements Screen {
       this.stepStarted = Date.now()
       pending.resolve({ actionCode: code })
     })
+    if (this.phase === 'inspect') {
+      this.pending = undefined
+      this.phase = 'running'
+      pending.resolve({})
+      return
+    }
     if (this.phase === 'review') {
       this.pending = undefined
       this.phase = 'running'
@@ -381,6 +410,7 @@ export class ProcessScreen implements Screen {
       }
       // DATE_TIME inputs are typed in the local zone and sent as UTC instants
       out = dateTimesToUtc(Object.values(editor.session.fields), out)
+      for (const builder of this.builders) builder.write(editor.session, out)
       const go = (code?: string) => {
         if (code) out.actionCode = code
         this.pending = undefined
@@ -406,11 +436,62 @@ export class ProcessScreen implements Screen {
     })
   }
 
+  private editRows(editor: FormEditor, remove: boolean): void {
+    const owner = this.builders.find(b => b.rows.some(row => row.names.includes(editor.current ?? '')))
+    if (remove) {
+      const row = owner?.rows.find(r => r.names.includes(editor.current ?? ''))
+      if (!owner || !row) return this.store.flash('Select a row to remove')
+      this.store.confirm('Remove row ' + (owner.rows.indexOf(row) + 1) + ' from ' + owner.config.label + '?', () => {
+        this.store.run(editor.updateRows(() => {
+          owner.remove(editor.session, row)
+          this.changedRows = true
+          return undefined
+        }))
+      })
+      return
+    }
+    const add = (builder: ProcessRows) => this.store.run(editor.updateRows(() => {
+      const row = builder.add(editor.session)
+      this.changedRows = true
+      return row.names
+    }))
+    if (this.builders.length === 1) add(this.builders[0]!)
+    else this.store.open(new ChoiceOverlay(this.store, 'Add a row', this.builders.map(b => ({ label: b.config.label, value: b })), add))
+  }
+
   fkeys(): FKeyLabels {
-    return { 3: null, 4: this.pending && this.backStep ? 'Back' : null, 6: null, 7: null, 8: null, 5: this.phase === 'done' || this.phase === 'error' || this.phase === 'cancelled' ? 'Re-run' : null }
+    const rows = this.phase === 'form' && this.builders.length > 0
+    return { 3: null, 4: this.pending && this.backStep ? 'Back' : null, 6: null, 7: rows ? 'Add row' : null, 8: rows ? 'Remove row' : null, 5: this.phase === 'done' || this.phase === 'error' || this.phase === 'cancelled' ? 'Re-run' : null }
+  }
+
+  private openResult(): void {
+    if (this.phase !== 'done' || !this.resultRecords.length) return
+    const open = (record: SummaryRecord) => openRecord(this.store, record.tableName, record.primaryKey)
+    if (this.resultRecords.length === 1) return open(this.resultRecords[0]!)
+    this.store.open(new ChoiceOverlay(this.store, 'Open record', this.resultRecords.map(record => ({
+      label: `${this.store.meta?.tables?.[record.tableName]?.label ?? record.tableName} #${record.primaryKey}`,
+      value: record,
+    })), open))
+  }
+
+  private multilineView(): boolean {
+    const block = this.blocks[0]
+    return this.blocks.length === 1 && block?.kind === 'view' && block.pairs.some(pair => pair.value.includes('\n'))
   }
 
   onKey(key: Key): boolean {
+    if ((this.phase === 'inspect' || this.phase === 'done') && this.multilineView()) {
+      const last = Math.max(0, (this.wrapped?.lines.length ?? 0) - this.viewHeight)
+      switch (key.name) {
+        case 'up': this.viewTop = Math.max(0, this.viewTop - 1); return true
+        case 'down': this.viewTop = Math.min(last, this.viewTop + 1); return true
+        case 'home': this.viewTop = 0; return true
+        case 'end': this.viewTop = last; return true
+        case 'pageup': this.viewTop = Math.max(0, this.viewTop - this.viewHeight); return true
+        case 'pagedown': this.viewTop = Math.min(last, this.viewTop + this.viewHeight); return true
+        case 'return': if (this.phase === 'inspect') { this.submit(); return true } break
+      }
+    }
     if (key.name === 'escape') {
       this.cancel()
       return true
@@ -431,6 +512,10 @@ export class ProcessScreen implements Screen {
       return true
     }
     if (this.phase === 'form') {
+      if (this.builders.length && this.editor && (key.name === 'f7' || key.name === 'f8')) {
+        if (!this.editor.saving) this.editRows(this.editor, key.name === 'f8')
+        return true
+      }
       if ((key.ctrl && key.name === 's')) {
         this.submit()
         return true
@@ -446,6 +531,10 @@ export class ProcessScreen implements Screen {
       this.start()
       return true
     }
+    if (this.phase === 'done' && this.resultRecords.length && charOf(key) === 'o') {
+      this.openResult()
+      return true
+    }
     if (this.phase === 'done' && key.name === 'return') {
       this.store.back()
       return true
@@ -456,6 +545,7 @@ export class ProcessScreen implements Screen {
   menu(): MenuEntry[] {
     const finished = this.phase === 'done' || this.phase === 'error' || this.phase === 'cancelled'
     return [
+      ...(this.phase === 'done' && this.resultRecords.length ? [{ section: 'Context' as const, label: 'Open record', key: 'o', run: () => this.openResult() }] : []),
       { section: 'Context', label: 'Cancel the process', key: 'Esc', disabled: finished ? 'finished' : undefined, run: () => this.cancel() },
       { section: 'Context', label: 'Run it again', key: 'F5 r', disabled: finished ? undefined : 'still running', run: () => this.start() },
       { section: 'Context', label: 'Copy as a CLI command', detail: `qqq ${this.cliEquivalent()}`, run: () => this.store.showCli(`qqq ${this.cliEquivalent()}`) },
@@ -491,6 +581,22 @@ export class ProcessScreen implements Screen {
     const t = theme()
     const g = glyphs()
     const inner = width - 2
+    if ((this.phase === 'inspect' || this.phase === 'done') && this.multilineView()) {
+      if (this.wrapped?.width !== inner) {
+        const lines = this.screenLines.flatMap(line => wrapCells(studioText(line), Math.max(1, inner - 2)))
+        this.wrapped = { width: inner, lines }
+      }
+      const lines = this.wrapped.lines
+      this.viewHeight = Math.max(1, height - 2)
+      this.viewTop = Math.max(0, Math.min(this.viewTop, lines.length - this.viewHeight))
+      const count = (this.viewTop + 1) + '–' + Math.min(this.viewTop + this.viewHeight, lines.length) + '/' + lines.length
+      const hint = this.phase === 'inspect' ? 'Enter continues · Esc cancels' : 'Enter or Esc closes'
+      return <Panel title={this.title()} width={width} height={height} focused={focused}
+        bottomTitle={count + ' · ↑↓ scroll · ' + hint}>
+        {lines.slice(this.viewTop, this.viewTop + this.viewHeight).map((line, i) =>
+          <text key={i} flexShrink={0} wrapMode="none" fg={t.fg}>{pad(' ' + line, inner)}</text>)}
+      </Panel>
+    }
     const steps = (this.meta?.frontendSteps ?? []) as ProcessStep[]
     const currentIdx = steps.findIndex((s) => s.name === this.step?.name)
     const stepper = steps.map((s, i) => `${i < currentIdx || this.phase === 'done' ? g.check : i === currentIdx ? g.pointer + ' ' : g.uncheck} ${s.label ?? s.name}`).join('   ')
@@ -526,6 +632,7 @@ export class ProcessScreen implements Screen {
       if (!this.screenLines.length) lines.push(...this.summaryLines(inner))
       else lines.push(...this.summaryLines(inner).filter((l) => /^(OK|ERROR|WARNING|INFO)/.test(l.text)))
       lines.push({ text: '' })
+      if (this.resultRecords.length) lines.push({ text: 'o opens record', fg: t.acc2 })
       lines.push({ text: 'Enter or Esc closes · F5 or r runs it again', fg: t.dim })
     }
     if (this.phase === 'error') {
@@ -558,7 +665,7 @@ export class ProcessScreen implements Screen {
       used++
       const formHeight = Math.max(3, height - 2 - used - 1)
       body.push(<box key="form" flexDirection="column" height={formHeight}>{this.editor.render(inner, formHeight, focused)}</box>)
-      body.push(<text flexShrink={0} wrapMode="none" key="ft" fg={t.dim}>{hintLine(this.editor.saving ? 'sending…' : 'Ctrl+S continues · Esc cancels · Tab ↓ next · Enter or typing opens a picker', inner)}</text>)
+      body.push(<text flexShrink={0} wrapMode="none" key="ft" fg={t.dim}>{hintLine(this.editor.saving ? 'sending…' : this.builders.length ? 'F7 add row · F8 remove row · Ctrl+S continues · Esc cancels' : 'Ctrl+S continues · Esc cancels · Tab ↓ next · Enter or typing opens a picker', inner)}</text>)
     } else {
       for (const l of lines.slice(0, Math.max(0, height - 2 - used - 4))) body.push(<text flexShrink={0} wrapMode="none" key={`l${body.length}`} fg={l.fg ?? t.fg}>{l.bold ? <strong>{pad(` ${l.text}`, inner)}</strong> : pad(` ${l.text}`, inner)}</text>)
       const logRows = Math.max(0, Math.min(this.log.length, height - 2 - body.length - 1))

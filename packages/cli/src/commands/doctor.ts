@@ -14,7 +14,7 @@
 
 import type { Command } from 'commander'
 import { UI_API_VERSION, getAuthenticationMetaData } from '@qrun-io/qqq-ui-api-client'
-import { appendTmuxConf, applyLiveFix, callOperation, checkEnvironment, formatReport, readCachedMetaData, type Finding, type Report, type ServerVersion } from '@qrun-io/qqq-core'
+import { appendTmuxConf, applyLiveFix, callOperation, checkEnvironment, formatReport, readCachedMetaData, terminalMetaDataScope, type Finding, type Report, type ServerVersion } from '@qrun-io/qqq-core'
 import { EXIT, type Context } from '../context.js'
 import { CLI_VERSION, authenticatedFetch, currentToken, getLogin, secretStoreKind } from '../session.js'
 import { readCachedUpdate, statusFromCache, updateCheckEnabled } from '../updates.js'
@@ -111,7 +111,7 @@ export async function connectivityChecks(c: Context, options: { conformance?: bo
       detail: updateCheckEnabled() ? `${CLI_VERSION} (run qqq update to check for newer releases)` : `${CLI_VERSION} (automatic update checks off)`,
     })
   }
-  const cached = readCachedMetaData(t.server)
+  const cached = readCachedMetaData(t.server, { scope: terminalMetaDataScope(t.name) })
   out.push({ area: 'local', check: 'metadata cache', status: 'ok', detail: cached ? `fetched ${Math.round((Date.now() - Date.parse(cached.fetchedAt)) / 1000)} s ago (qqq cache refresh rereads it)` : 'empty (filled by the next command)' })
   if (options.conformance) {
     const name = '@qrun-io/qqq-ui-api-conformance'

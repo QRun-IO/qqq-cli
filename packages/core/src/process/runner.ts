@@ -11,6 +11,7 @@
 
 import { callOperation } from '../api/call.js'
 import type { FieldMeta, FieldValues } from '../forms/fields.js'
+import { rowBuilderConfig } from './rows.js'
 import { buildScreen, type ScreenBlock, type ScreenOptions, type ScreenStep } from './screen.js'
 
 export interface ProcessStep {
@@ -72,7 +73,7 @@ export interface RunnerOptions {
    */
   present?: (context: { step: ProcessStep; screen: ScreenBlock[]; values: FieldValues; isLast: boolean; processUUID: string }) => void | Promise<void>
   /** Options for building screens (record limits, value formatting). */
-  screen?: Pick<ScreenOptions, 'recordLimit' | 'previewLimit' | 'pageSize' | 'format'>
+  screen?: Pick<ScreenOptions, 'recordLimit' | 'previewLimit' | 'pageSize' | 'format' | 'widgets'>
   /** Aborting stops the run and asks the server to cancel it (POST …/cancel); the run then throws {@link ProcessCancelledError}. */
   signal?: AbortSignal
   onProgress?: (event: { step?: string; message?: string; current?: number; total?: number; phase: 'init' | 'step' | 'running' | 'complete' | 'back' | 'cancel' }) => void
@@ -144,6 +145,15 @@ export async function runProcess(options: RunnerOptions): Promise<RunOutcome> {
   const { baseUrl, fetch: fetchImpl, meta, signal } = options
   let steps = [...(meta.frontendSteps ?? [])]
   const known: FieldValues = { ...(options.values ?? {}) }
+  // Row arrays are step inputs. The process init endpoint accepts scalar parameters.
+  if (options.present && options.provide && options.screen?.widgets) {
+    for (const component of steps.flatMap(step => step.components ?? [])) {
+      const name = component.values?.widgetName
+      if (component.type !== 'WIDGET' || typeof name !== 'string') continue
+      const config = rowBuilderConfig(options.screen.widgets, name)
+      if (config) delete known[config.output]
+    }
+  }
   const poll = options.pollMillis ?? 500
   const timeout = String(options.stepTimeoutMillis ?? 0)
 
@@ -197,14 +207,20 @@ export async function runProcess(options: RunnerOptions): Promise<RunOutcome> {
       const isLast = steps.length > 0 && steps[steps.length - 1]!.name === next
       options.onProgress?.({ phase: 'step', step: next })
       const current: FieldValues = { ...(response.values ?? {}), ...known }
-      const lastInputless = isLast && !hasInputs(step)
       const screen = await screenOf(step, current)
+      const takesInput = hasInputs(step) || screen.some(block => block.kind === 'widget' && block.editor)
+      for (const block of screen) {
+        if (block.kind !== 'widget' || !block.editor) continue
+        const { output } = block.editor.config
+        if (!Object.hasOwn(known, output) && options.values && Object.hasOwn(options.values, output)) current[output] = options.values[output]
+      }
+      const lastInputless = isLast && !takesInput
       await options.present?.({ step, screen, values: current, isLast: lastInputless, processUUID: processUUID! })
       if (lastInputless) return { response, values: current, processUUID: processUUID!, steps, lastStep: step, lastScreen: options.present ? screen : undefined }
       const fields = inputFields(step, response)
       const missing = fields.filter((f) => f.isRequired && isUnset(current[f.name]) && !(f.type === 'BLOB' && pendingFiles[f.name]))
       let values: FieldValues = { ...known }
-      if (options.provide && (options.always || missing.length || fields.length || hasInputs(step))) {
+      if (options.provide && (options.always || missing.length || fields.length || takesInput)) {
         const provided = await options.provide({ step, fields, values: current, missing, response, screen, backStep: response.backStep })
         checkAbort()
         if (provided === BACK) {
@@ -221,7 +237,7 @@ export async function runProcess(options: RunnerOptions): Promise<RunOutcome> {
       } else if (missing.length) {
         throw new ProcessError(`step "${step.label ?? step.name}" needs ${missing.map((f) => f.name).join(', ')}`, processUUID)
       }
-      if (isLast && !hasInputs(step)) return { response, values: { ...response.values, ...known }, processUUID: processUUID!, steps, lastStep: step, lastScreen: options.present ? screen : undefined }
+      if (isLast && !takesInput) return { response, values: { ...response.values, ...known }, processUUID: processUUID!, steps, lastStep: step, lastScreen: options.present ? screen : undefined }
       takeStepFiles()
       const fileFields = fields.filter((f) => f.type === 'BLOB' && pendingFiles[f.name]).map((f) => f.name)
       for (const name of fileFields) delete values[name]

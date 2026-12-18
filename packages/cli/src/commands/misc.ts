@@ -13,7 +13,7 @@ import { countFooter, positiveInt, type Json } from './shared.js'
 export function registerMisc(program: Command, ctx: () => Context): void {
   const listApps = async () => {
     const c = ctx()
-    const metaData = await c.metaData() as unknown as Json
+    const metaData = await c.catalog() as unknown as Json
     const apps = Object.values((metaData.apps ?? {}) as Record<string, Json>)
       .map((a) => ({ name: a.name, label: a.label, items: (a.children as unknown[] | undefined)?.length ?? 0, widgets: (a.widgets as unknown[] | undefined)?.length ?? 0 }))
       .sort((a, b) => String(a.label).localeCompare(String(b.label)))
@@ -28,7 +28,7 @@ export function registerMisc(program: Command, ctx: () => Context): void {
     .option('--ascii', 'with --widgets, ASCII bars instead of block characters')
     .action(async (name: string, options: { counts: boolean; widgets?: boolean; ascii?: boolean }) => {
       const c = ctx()
-      const metaData = await c.metaData() as unknown as Json
+      const metaData = await c.catalog() as unknown as Json
       const home = appHome(metaData, name)
       if (!home) throw new UsageError(`No app named ${name} (see \`qqq apps\`)`)
       const tables = (metaData.tables ?? {}) as Record<string, Json>
@@ -69,7 +69,7 @@ export function registerMisc(program: Command, ctx: () => Context): void {
     .description('The landing page: counts of what you may open, quick actions (processes in your apps, with the command to run each) and one card per app.')
     .action(async () => {
       const c = ctx()
-      const metaData = await c.metaData() as unknown as Json
+      const metaData = await c.catalog() as unknown as Json
       const home = homePage(metaData)
       if (c.format === 'json' || c.format === 'yaml' || c.options.query) {
         c.print({ data: home })

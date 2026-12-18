@@ -43,7 +43,7 @@ export async function connect(store: AppStore, target: Target, deps: SignInDeps)
     }
     return response
   }) as typeof fetch
-  const client = new TuiClient({ server: target.server, fetch: fetchImpl })
+  const client = new TuiClient({ server: target.server, profile: target.name, fetch: fetchImpl })
   store.target = target
   store.status.profile = target.name
   store.status.short = shortNameOf(target.name, readConfig().profiles[target.name])
@@ -176,10 +176,10 @@ export class SignInScreen implements Screen {
       void this.signIn(target).then(async () => {
         if (!client || client !== this.store.client || !routes.includes(this)) return
         // Approval alone does not prove we can read with the credential now in the keyring.
+        client.invalidateMetadata()
         const meta = await client.metaData(true)
         const i = routes.indexOf(this)
         if (i < 0 || client !== this.store.client) return
-        client.clearCaches()
         this.store.setMeta(meta)
         routes.splice(i, 1)
         this.store.onReauthenticated()

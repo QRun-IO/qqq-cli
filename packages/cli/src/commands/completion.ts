@@ -10,9 +10,8 @@
  */
 
 import type { Command } from 'commander'
-import { OPERATIONS, clearMetaDataCache, editableFieldNames, getMetaData, readCachedMetaData, readCachedTableMeta, tablePermits, type TableAction } from '@qrun-io/qqq-core'
-import { UsageError, type Context } from '../context.js'
-import { authenticatedFetch, target } from '../session.js'
+import { OPERATIONS, clearMetaDataCache, editableFieldNames, resolveProfile, terminalMetaDataScope, readCachedMetaData, readCachedTableMeta, tablePermits, type TableAction } from '@qrun-io/qqq-core'
+import { type Context, UsageError } from '../context.js'
 
 const SCRIPTS: Record<string, string> = {
   bash: `# qqq bash completion: eval "$(qqq completion bash)"
@@ -59,6 +58,19 @@ const SET_FLAGS = ['--set', '-s']
 /** The same, on the `qqq table` commands that have them (elsewhere the short forms mean other things). */
 const WRITE_FIELD_FLAGS: Record<string, string[]> = { create: ['--upload', '-u'], update: ['--upload', '-u', '--editor', '-e'], 'bulk-edit': ['--clear'] }
 
+/** Shell scripts pass the original global options as words after __complete --. */
+function completionTarget(context: Context, command: Command, before: string[]) {
+  let { profile, server } = context.options
+  for (let i = 0; i < before.length; i++) {
+    const word = before[i]!
+    if (word === '--server') server = before[++i]
+    else if (word.startsWith('--server=')) server = word.slice('--server='.length)
+    else if (word === '--profile' || (word === '-p' && !command.options.some(o => o.short === '-p'))) profile = before[++i]
+    else if (word.startsWith('--profile=')) profile = word.slice('--profile='.length)
+  }
+  return resolveProfile({ profile, server })
+}
+
 /** The subcommand a word list points at, and the words after it. */
 function locate(root: Command, words: string[]): { command: Command; rest: string[] } {
   let command = root
@@ -66,6 +78,7 @@ function locate(root: Command, words: string[]): { command: Command; rest: strin
   while (i < words.length) {
     const w = words[i]!
     if (w.startsWith('-')) {
+      if (w.startsWith('--') && w.includes('=')) { i++; continue }
       const option = command.options.find((o) => o.long === w || o.short === w) ?? root.options.find((o) => o.long === w || o.short === w)
       i += option && option.required ? 2 : 1
       continue
@@ -90,7 +103,7 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
   const cache = program.command('cache').description('The local metadata cache (what completion and listings read).')
   cache.command('show').description('Where the cache is and how old it is.').action(() => {
     const c = ctx()
-    const entry = readCachedMetaData(c.server)
+    const entry = readCachedMetaData(c.server, { scope: terminalMetaDataScope(c.target.name) })
     c.print({ data: entry ? { server: c.server, fetchedAt: entry.fetchedAt, apiVersion: entry.apiVersion, metaDataGeneration: entry.metaDataGeneration, tables: Object.keys(entry.metaData.tables ?? {}).length, processes: Object.keys(entry.metaData.processes ?? {}).length } : { server: c.server, cached: false } })
   })
   cache.command('clear').description('Forget the cached metadata (of this server, or --all).').option('--all', 'every server').action((options: { all?: boolean }) => {
@@ -100,7 +113,7 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
   })
   cache.command('refresh').description('Fetch the metadata again now.').action(async () => {
     const c = ctx()
-    const m = await getMetaData(c.server, authenticatedFetch(c.target), { refresh: true })
+    const m = await c.metaData({ refresh: true })
     c.note(`Cached ${Object.keys(m.tables ?? {}).length} tables, ${Object.keys(m.processes ?? {}).length} processes, ${Object.keys(m.widgets ?? {}).length} widgets for ${c.server}.`)
   })
 
@@ -114,12 +127,14 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
       const current = words.length ? words[words.length - 1]! : ''
       const before = words.slice(0, -1)
       const { command, rest } = locate(program, before)
+      const target = () => completionTarget(ctx(), command, before)
       const out = new Set<string>()
       const add = (items: Iterable<string>) => { for (const item of items) if (item.startsWith(current)) out.add(item) }
       const previous = before[before.length - 1] ?? ''
       const meta = () => {
         try {
-          return readCachedMetaData(target().server)?.metaData
+          const t = target()
+          return readCachedMetaData(t.server, { scope: terminalMetaDataScope(t.name) })?.metaData
         } catch {
           return undefined
         }
@@ -135,7 +150,10 @@ export function registerCompletion(program: Command, ctx: () => Context): void {
         const table = tableInWords()
         let fields: string[] = []
         try {
-          const all = (table ? readCachedTableMeta<{ fields?: Record<string, { isEditable?: boolean | null; isHidden?: boolean }> }>(target().server, table)?.fields : undefined) ?? {}
+          const t = target()
+          const tables = meta()?.tables
+          const readable = table && (!tables || (Object.hasOwn(tables, table) && tables[table]?.readPermission !== false))
+          const all = (readable ? readCachedTableMeta<{ fields?: Record<string, { isEditable?: boolean | null; isHidden?: boolean }> }>(t.server, table, { scope: terminalMetaDataScope(t.name) })?.fields : undefined) ?? {}
           // a flag that changes a record's field offers the editable fields only: the server sets the others
           const creates = command.parent?.name() === 'table' && TABLE_WRITES[command.name()] === 'insert'
           fields = (SET_FLAGS.includes(previous) || writesField) && !creates ? editableFieldNames(all) : Object.keys(all)

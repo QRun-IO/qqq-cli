@@ -74,6 +74,10 @@ export class FormSession {
   /** The zone typed DATE_TIME values are read in. */
   readonly timeZone: string
   private readonly originals: FieldValues
+  /** Client-side cell names belong to the form, not the process API. */
+  readonly widgetCells = new Set<string>()
+  /** Inline widget pickers use the standalone source and its original dependency names. */
+  readonly widgetChoices = new Map<string, { source: string; dependencies: Map<string, string> }>()
 
   constructor(options: FormSessionOptions) {
     this.baseUrl = options.baseUrl
@@ -192,7 +196,7 @@ export class FormSession {
     }
     if (!field.possibleValueSourceName) return []
     if (isContingentlyDisabled(field, this.values)) return []
-    return searchPossibleValues(this.baseUrl, this.fetchImpl, this.scope, name, { searchTerm, limit, ...this.context(field) })
+    return searchPossibleValues(this.baseUrl, this.fetchImpl, this.widgetChoices.get(name) ?? this.scope, name, { searchTerm, limit, ...this.context(field) })
   }
 
   /**
@@ -256,7 +260,7 @@ export class FormSession {
       if (!hit) throw new ChoiceError(field, typed, all)
       return hit
     }
-    const { option, candidates } = await resolvePossibleValue(this.baseUrl, this.fetchImpl, this.scope, name, typed, { ...this.context(field), fieldType: field.type })
+    const { option, candidates } = await resolvePossibleValue(this.baseUrl, this.fetchImpl, this.widgetChoices.get(name) ?? this.scope, name, typed, { ...this.context(field), fieldType: field.type })
     if (!option) throw new ChoiceError(field, typed, candidates)
     return option
   }
@@ -280,8 +284,13 @@ export class FormSession {
   }
 
   private context(field: FieldMeta): { values?: FieldValues; processValues?: FieldValues } {
+    const picker = this.widgetChoices.get(field.name)
+    if (picker) return { values: Object.fromEntries([...picker.dependencies].map(([key, cell]) => [key, this.values[cell]])) }
     const deps = dependencyValues(field, this.values)
-    return 'table' in this.scope ? { values: deps } : { values: deps, processValues: this.values }
+    if ('table' in this.scope) return { values: deps }
+    if (!this.widgetCells.size) return { values: deps, processValues: this.values }
+    const processValues = Object.fromEntries(Object.entries(this.values).filter(([key]) => !this.widgetCells.has(key)))
+    return { values: deps, processValues }
   }
 
   private clearTransitive(name: string): string[] {

@@ -15,9 +15,16 @@
 import { callOperation } from '../api/call.js'
 import type { Row } from '../render/output.js'
 import type { FieldMeta, FieldValues } from '../forms/fields.js'
+import { ProcessRows, rowBuilderConfig } from './rows.js'
 import { htmlToText, widgetToBlocks, type RenderBlock } from '../widgets/render-model.js'
 import { helpContentText } from '../help/help-content.js'
 import { replaceReferences } from '../render/text.js'
+
+/** An exact target supplied by a QQQ process summary. */
+export interface SummaryRecord {
+  tableName: string
+  primaryKey: string
+}
 
 /** One line of PROCESS_SUMMARY_RESULTS or of a validation summary. */
 export interface SummaryLine {
@@ -27,6 +34,7 @@ export interface SummaryLine {
   bullets?: string[]
   /** Link to records the line is about, as text (table and id or primary keys). */
   link?: string
+  record?: SummaryRecord
 }
 
 /** A page of the records held in a process run. */
@@ -43,7 +51,7 @@ export type ScreenBlock =
   | { kind: 'review'; recordCount?: number; previewMessage?: string; supportsFullValidation: boolean; summary?: SummaryLine[]; preview?: { columns: string[]; headers: string[]; rows: Row[]; total: number } }
   | { kind: 'summary'; lines: SummaryLine[] }
   | { kind: 'download'; fileName: string; query: Record<string, string> }
-  | { kind: 'widget'; name?: string; blocks: RenderBlock[] }
+  | { kind: 'widget'; name?: string; blocks: RenderBlock[]; editor?: ProcessRows }
   | { kind: 'form'; type: string }
   | { kind: 'unavailable'; type: string; text: string }
 
@@ -60,6 +68,8 @@ export interface ScreenStep {
 }
 
 export interface ScreenOptions {
+  /** Widget metadata supplied by clients that can edit rows on process forms. */
+  widgets?: unknown
   baseUrl: string
   fetch: typeof fetch
   processName: string
@@ -87,6 +97,28 @@ export function formatValue(field: FieldMeta, value: unknown): string {
   return String(value)
 }
 
+/** Only turn unambiguous, terminal-safe identifiers into shortcuts. Never parse labels or execute commands. */
+function summaryRecord(table: unknown, key: unknown): SummaryRecord | undefined {
+  if (typeof table !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) return
+  if (typeof key !== 'string' && !Number.isSafeInteger(key)) return
+  const primaryKey = String(key)
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(primaryKey)) return
+  return { tableName: table, primaryKey }
+}
+
+/** Preserve server order, with one shortcut per record in the displayed result components. */
+export function summaryRecords(screen: ScreenBlock[]): SummaryRecord[] {
+  const records = new Map<string, SummaryRecord>()
+  for (const block of screen) {
+    if (block.kind !== 'summary') continue
+    for (const line of block.lines) {
+      if (!line.record || (line.status !== 'OK' && line.status !== 'INFO')) continue
+      records.set(line.record.tableName + ':' + line.record.primaryKey, line.record)
+    }
+  }
+  return [...records.values()]
+}
+
 /** Reads summary lines (processResults, validationSummary), composing `count message` as the web does. */
 export function summaryLines(value: unknown): SummaryLine[] {
   if (!Array.isArray(value)) return []
@@ -101,6 +133,7 @@ export function summaryLines(value: unknown): SummaryLine[] {
       count: typeof l.count === 'number' ? l.count : undefined,
       message,
       bullets: Array.isArray(l.bulletsOfText) && l.bulletsOfText.length ? (l.bulletsOfText as unknown[]).map(String) : undefined,
+      record: summaryRecord(l.tableName, l.recordId),
       link: linked ? (l.recordId !== undefined && l.recordId !== null ? `${String(l.tableName)} ${String(l.recordId)}` : `${String(l.tableName)} (filtered)`) : keys.length ? `ids ${keys.slice(0, 20).join(',')}${keys.length > 20 ? ',…' : ''}` : undefined,
     }
   })
@@ -263,14 +296,18 @@ export async function buildScreen(options: ScreenOptions): Promise<ScreenBlock[]
           blocks.push({ kind: 'unavailable', type: component.type, text: 'a WIDGET component that names no widget' })
           break
         }
+        const config = rowBuilderConfig(options.widgets, name)
         try {
           // as the web does: the process values (scalars) and the process UUID are the widget's inputs
           const input: Record<string, string> = { processUUID }
           for (const [k, v] of Object.entries(values)) if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') input[k] = String(v)
           const seeded = values[name]
-          const data = seeded && typeof seeded === 'object' ? { ...(seeded as Record<string, unknown>), hasPermission: true } : (await callOperation(baseUrl, 'getWidgetData', { path: { widgetName: name }, json: input }, fetchImpl)).data
-          blocks.push({ kind: 'widget', name, blocks: widgetToBlocks(data) })
+          const data = seeded && typeof seeded === 'object' ? { hasPermission: true, ...(seeded as Record<string, unknown>) } : (await callOperation(baseUrl, 'getWidgetData', { path: { widgetName: name }, json: input }, fetchImpl)).data
+          blocks.push(config
+            ? { kind: 'widget', name, blocks: [], editor: new ProcessRows(config, data) }
+            : { kind: 'widget', name, blocks: widgetToBlocks(data) })
         } catch (error) {
+          if (config) throw error
           blocks.push({ kind: 'unavailable', type: component.type, text: `widget ${name} could not be loaded: ${error instanceof Error ? error.message : String(error)}` })
         }
         break
@@ -345,7 +382,7 @@ export function screenToText(blocks: ScreenBlock[], render: { table: (rows: Row[
       }
       case 'summary': out.push(b.lines.length ? b.lines.map(summaryLineText).join('\n') : 'Done.'); break
       case 'download': out.push(`file: ${b.fileName}`); break
-      case 'widget': out.push(render.widget(b.blocks)); break
+      case 'widget': out.push(b.editor?.config.label ?? render.widget(b.blocks)); break
       case 'form': break
       case 'unavailable': out.push(`(${b.type}: ${b.text})`); break
     }

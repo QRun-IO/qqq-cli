@@ -5,6 +5,15 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+### Added
+
+- Follow saved-record links in QQQ process results. The CLI prints a table lookup command. Press `o` in the TUI to open a record.
+- Design, review and publish Studio applications through `qqq studio` and `:studio`. Use `qqq assistant review` for the current proposal before deciding.
+
+### Fixed
+
+- Refresh terminal navigation and search after publication or archive. Separate cached metadata by server and signed-in profile. Discard definitions when access is revoked or a resource disappears.
+
 ## [1.5.0] - 2026-12-17
 
 ### Added

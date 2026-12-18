@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Command } from 'commander'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
-import { BACK, adHocControls, deniedProcessReason, parseFilter, displayDateTime, formatValue, FormInputError, FormSession, ProcessCancelledError, ProcessError, blocksToText, checkInputRecords, downloadProcessFile, formatTable, helpToText, isMissingValue, processHelp, processHelpText, runProcess, safeFileName, saveDownload, screenToText, summaryLines, variantParam, type FieldMeta, type ProcessMeta, type RunOutcome, type ScreenBlock } from '@qrun-io/qqq-core'
+import { BACK, studioProcessPublished, processRows, rowBuilderConfig, adHocControls, deniedProcessReason, parseFilter, displayDateTime, formatValue, FormInputError, FormSession, ProcessCancelledError, ProcessError, blocksToText, checkInputRecords, downloadProcessFile, formatTable, helpToText, isMissingValue, processHelp, processHelpText, runProcess, safeFileName, saveDownload, screenToText, summaryLines, summaryRecords, variantParam, type FieldMeta, type ProcessMeta, type RunOutcome, type ScreenBlock } from '@qrun-io/qqq-core'
 import { UsageError, type Context } from '../context.js'
 import { ask, promptForm } from '../prompt.js'
 import { authenticatedFetch } from '../session.js'
@@ -27,7 +27,7 @@ export function registerProcess(program: Command, ctx: () => Context): void {
     .option('-t, --table <name>', 'only processes of this table')
     .action(async (options: { all?: boolean; table?: string }) => {
       const c = ctx()
-      const metaData = await c.metaData() as unknown as Json
+      const metaData = await c.catalog() as unknown as Json
       const rows = Object.values((metaData.processes ?? {}) as Record<string, Json>)
         .filter((p) => (options.all || !p.isHidden) && (!options.table || p.tableName === options.table))
         .map((p) => ({ name: p.name, label: p.label, table: p.tableName ?? '', hidden: p.isHidden ? 'yes' : '', note: deniedProcessReason(p) ?? '' }))
@@ -44,6 +44,16 @@ export function registerProcess(program: Command, ctx: () => Context): void {
       for (const step of (meta.frontendSteps ?? []) as Json[]) {
         const components = ((step.components ?? []) as Json[]).map((x) => x.type).join(', ')
         const formFields = (step.formFields ?? []) as Json[]
+        for (const component of (step.components ?? []) as Json[]) {
+          const widget = (component.values as Json | undefined)?.widgetName
+          if (component.type !== 'WIDGET' || typeof widget !== 'string') continue
+          const config = rowBuilderConfig((await c.metaData() as unknown as Json).widgets, widget)
+          if (!config) continue
+          for (const f of config.fields) {
+            rows.push({ step: step.name, label: config.label, components: 'WIDGET', field: config.output + '[].' + f.name,
+              type: f.type, required: f.isRequired || f.validation?.required ? 'yes' : '' })
+          }
+        }
         if (!formFields.length) rows.push({ step: step.name, label: step.label, components, field: '', type: '', required: '' })
         for (const f of formFields) rows.push({ step: step.name, label: step.label, components, field: f.name, type: f.type, required: f.isRequired ? 'yes' : '' })
       }
@@ -55,7 +65,7 @@ export function registerProcess(program: Command, ctx: () => Context): void {
   proc.command('run <process>')
     .description('Run a process to completion: init, then each step with the given values, polling asynchronous jobs. Each screen is shown (help, values, records, review, results); on a terminal, missing values are asked for (-i asks for every field). Ctrl-C cancels the run on the server.')
     .option('-v, --values <name=value...>', 'input values for form fields (any step); possible-value fields take a label or an id')
-    .option('--values-json <json|file|->', 'input values as a JSON object')
+    .option('--values-json <json|file|->', 'input values as a JSON object, including arrays of objects for editable row builders')
     .option('-r, --records <ids>', 'comma-separated primary keys of the process table to run on')
     .option('--filter-json <json|file|->', 'a QueryFilter selecting the records to run on')
     .option('-F, --file <field=path...>', 'a file for a BLOB input field (uploads, bulk load)')
@@ -84,6 +94,8 @@ export function registerProcess(program: Command, ctx: () => Context): void {
       if (options.validate) given.doFullValidation = 'true'
       if (options.skipValidation) given.doFullValidation = 'false'
       const canPrompt = options.prompt !== false && Boolean(process.stdin.isTTY)
+      const hasWidgets = meta.frontendSteps?.some(step => step.components?.some(c => c.type === 'WIDGET' && c.values?.widgetName))
+      const widgets = hasWidgets ? (await c.metaData() as unknown as Json).widgets : undefined
       const fetchImpl = authenticatedFetch(c.target)
       const records = options.records ? { ids: options.records.split(',').map((x) => x.trim()).filter(Boolean) } : options.filterJson ? { filter: readJson(options.filterJson, '--filter-json') } : undefined
       try {
@@ -132,7 +144,7 @@ export function registerProcess(program: Command, ctx: () => Context): void {
           tableVariant,
           always: Boolean(options.interactive),
           signal: abort.signal,
-          screen: { recordLimit: positiveInt(options.recordLimit, '--record-limit'), format: (field, value, shown) => (field.type === 'DATE_TIME' ? displayDateTime(value, shown, c.dateTimeDisplay) : formatValue(field, value)) },
+          screen: { widgets, recordLimit: positiveInt(options.recordLimit, '--record-limit'), format: (field, value, shown) => (field.type === 'DATE_TIME' ? displayDateTime(value, shown, c.dateTimeDisplay) : formatValue(field, value)) },
           onProgress: (e) => {
             if (options.quiet) return
             if (e.phase === 'init') c.note(`${meta.label ?? name}: starting`)
@@ -181,7 +193,8 @@ export function registerProcess(program: Command, ctx: () => Context): void {
             }
             // every step's fields go through a form session: labels resolve, contingent fields clear and disable, values validate
             const inputs = fields.filter((f) => !(f.type === 'BLOB' && fileFields.has(f.name)))
-            if (inputs.length) {
+            const builders = processRows(screen)
+            if (inputs.length || builders.length) {
               const session = new FormSession({ baseUrl: c.server, fetch: fetchImpl, scope: { process: name }, fields: inputs, initialValues: values })
               for (const n of session.promptOrder(fields.map((f) => f.name).filter((n) => given[n] !== undefined))) {
                 try {
@@ -198,9 +211,31 @@ export function registerProcess(program: Command, ctx: () => Context): void {
                 // ask for whatever the step still lacks (the server decides what is truly required); -i asks for everything
                 await promptForm(session, { skipSet: !options.interactive, signal: abort.signal })
               }
-              const problems = session.validate(fields.map((f) => f.name).filter((n) => !fileFields.has(n)))
+              for (const builder of builders) {
+                const { label, output } = builder.config
+                try {
+                  await builder.attach(session, values[output])
+                  if (canPrompt) {
+                    for (const row of builder.rows) await promptForm(session, { only: row.names, skipSet: !options.interactive, signal: abort.signal })
+                    for (;;) {
+                      const answer = (await ask(label + ' · ' + builder.rows.length + ' rows. Add, edit #, remove # or Enter to continue: ', { signal: abort.signal })).trim()
+                      if (!answer) break
+                      const match = /^(edit|remove) (\d+)$/i.exec(answer)
+                      const row = /^a(dd)?$/i.test(answer) ? builder.add(session) : match && builder.rows[Number(match[2]) - 1]
+                      if (!row) { c.note('Choose Add or a row number with edit or remove.'); continue }
+                      if (match?.[1]?.toLowerCase() === 'remove') builder.remove(session, row)
+                      else await promptForm(session, { only: row.names, signal: abort.signal })
+                    }
+                  }
+                } catch (error) {
+                  if (error instanceof FormInputError) throw new UsageError(error.message)
+                  throw error
+                }
+              }
+              const problems = session.validate(session.order.filter(n => !fileFields.has(n)))
               if (Object.keys(problems).length) throw new UiApiError(400, { code: 'BAD_REQUEST', message: `Step "${step.label ?? step.name}" has invalid values`, fieldErrors: Object.entries(problems).map(([field, message]) => ({ field, message: `${session.fields[field]?.label ?? field} ${message}` })) })
               for (const f of fields) if (session.values[f.name] !== undefined) out[f.name] = session.values[f.name]
+              for (const builder of builders) builder.write(session, out)
             }
             // an ad hoc composite widget's buttons: an actionCode submits the step with it
             const buttons = adHocControls(step, values).buttons.filter((b) => b.actionCode)
@@ -238,6 +273,7 @@ export function registerProcess(program: Command, ctx: () => Context): void {
       } finally {
         process.off('SIGINT', onInterrupt)
       }
+      if (studioProcessPublished(meta.name, outcome.values)) c.metadataChanged()
       printOutcome(c, outcome, textOf, saved)
     })
 }
@@ -252,7 +288,8 @@ function outcomeStepLabel(meta: ProcessMeta, stepName: string): string {
 export function printOutcome(c: Context, outcome: RunOutcome, textOf: (screen: ScreenBlock[]) => string, saved: string[]): void {
   const out = outcome.values
   if ((c.format === 'table' || c.format === 'text') && !c.options.query && outcome.lastScreen?.length) {
-    const text = textOf(outcome.lastScreen)
+    const shortcuts = summaryRecords(outcome.lastScreen).map(({ tableName, primaryKey }) => `qqq table get ${tableName} ${primaryKey}`)
+    const text = [textOf(outcome.lastScreen), ...shortcuts].filter(Boolean).join('\n')
     process.stdout.write(`${text || 'Done.'}${saved.length ? `\n${saved.map((p) => `saved: ${p}`).join('\n')}` : ''}\n`)
     return
   }

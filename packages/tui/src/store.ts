@@ -434,6 +434,7 @@ export class AppStore {
 
   /** Closes the panel (the conversation stays for the next open). */
   closeAssistant(): void {
+    this.assistant?.closeReviews()
     this.assistantOpen = false
     if (this.focus === 'assistant') this.focus = 'content'
     this.bump()
@@ -766,16 +767,11 @@ export class AppStore {
     this.guard('reset', () => {
       this.overlays = []
       while (this.routes.length > 1) this.routes.pop()?.dispose?.()
-      const done = () => {
-        this.sidebar = this.sidebarFactory?.(this) ?? this.sidebar
-        this.screen?.resume?.()
-        this.focus = this.showSidebar ? 'sidebar' : 'content'
-        this.flash('reset: home screen, metadata refreshed')
-        this.bump()
-      }
-      if (!this.client) return done()
-      this.client.clearCaches()
-      this.client.metaData(true).then((m) => this.setMeta(m)).catch((e) => this.error(e)).finally(done)
+      this.sidebar = this.sidebarFactory?.(this) ?? this.sidebar
+      this.screen?.resume?.()
+      this.focus = this.showSidebar ? 'sidebar' : 'content'
+      this.reloadMetadata('reset: home screen, metadata refreshed')
+      this.bump()
     })
   }
 
@@ -787,6 +783,7 @@ export class AppStore {
 
   dispose(): void {
     this.authGeneration++
+    this.client?.clearCaches()
     this.onDispose?.()
     for (const t of this.timers) clearInterval(t)
     this.timers = []
@@ -810,6 +807,7 @@ export class AppStore {
 
   /** The public version endpoint and a warm cache cannot confirm that a session is valid. */
   async connect(client: TuiClient): Promise<void> {
+    this.client?.clearCaches()
     this.client = client
     client.onWrite = (table, pk) => this.noteWrite(table, pk)
     this.status.server = client.server
@@ -937,17 +935,46 @@ export class AppStore {
     try {
       this.live.dispatch(event, data)
       this.notifications.onEvent(event, data)
-      if (event === 'metadata.changed') this.flash("the server's metadata changed · Ctrl+R reloads")
+      if (event === 'metadata.changed' || event === 'resync') this.reloadMetadata()
     } catch {
       // a screen's failure must not end the stream
     }
   }
 
-  /** Reloads the server's metadata (Ctrl+R, F9 > Connection > Refresh metadata). */
-  reloadMetadata(): void {
+  private metadataReload?: { client: TuiClient; generation: number; again: boolean }
+
+  /** A change during a read requires a fresh snapshot. Collapse a burst into one trailing read. */
+  reloadMetadata(success = 'metadata refreshed'): void {
     const client = this.client
-    if (!client) return
-    this.run(client.metaData(true), (m) => { this.setMeta(m); client.clearCaches(); this.flash('metadata refreshed') })
+    if (!client || this.signingIn()) return
+    const generation = this.authGeneration
+    const pending = this.metadataReload
+    if (pending?.client === client && pending.generation === generation) {
+      pending.again = true
+      client.clearCaches()
+      return
+    }
+    const request = this.metadataReload = { client, generation, again: false }
+    const current = () => this.client === client && generation === this.authGeneration && !this.signingIn()
+    const refresh = async () => {
+      try {
+        do {
+          request.again = false
+          const cleared = client.invalidateMetadata()
+          const meta = await client.metaData(true).catch(() => undefined)
+          if (!current()) return
+          if (request.again) continue
+          // Do not offer a stale menu when visibility may have changed.
+          this.setMeta(meta ?? {})
+          if (!meta) this.flash('metadata unavailable · Ctrl+R retries', 'error')
+          else if (!cleared) this.flash('metadata refreshed · could not clear local cache', 'error')
+          else this.flash(success)
+        } while (request.again)
+      } finally {
+        if (this.metadataReload === request) this.metadataReload = undefined
+      }
+    }
+    this.run(refresh())
   }
 
   /** Records that this client just wrote a record (the client calls this on update and delete). */

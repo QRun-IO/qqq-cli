@@ -5,10 +5,11 @@
 
 /**
  * A per-server cache of GET /metaData on disk, so that listing tables, completing names and
- * walking the app tree costs nothing after the first call. Keyed by server origin; invalidated
- * by the server's `metaDataGeneration` when it changes, else by age.
+ * walking the app tree costs nothing after the first call. Terminal clients partition permission-
+ * filtered results by profile and bearer override, and invalidate them on metadata changes.
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -42,6 +43,8 @@ export interface MetaDataCacheOptions {
   ttlSeconds?: number
   /** Optional profile/user scope so permission-filtered metadata is isolated per profile on the same server. */
   scope?: string
+  /** Ignore late cache writes after a TUI refresh or identity change. */
+  current?: () => boolean
 }
 
 function defaultDir(): string {
@@ -49,7 +52,24 @@ function defaultDir(): string {
 }
 
 function serverKey(server: string): string {
-  return server.replace(/[^A-Za-z0-9.-]+/g, '_')
+  // Fixed width prevents a server or port prefix from matching a neighbor during eviction.
+  return createHash('sha256').update(server).digest('hex').slice(0, 32)
+}
+
+/** The same partition for commands, offline completion and the TUI. Never use raw tokens in file names. */
+export function terminalMetaDataScope(profile: string, env: NodeJS.ProcessEnv = process.env): string {
+  return createHash('sha256').update(JSON.stringify([profile, env.QQQ_TOKEN || null])).digest('hex').slice(0, 32)
+}
+
+/** Cache maintenance must never turn a successful write into an apparently failed command. */
+export function invalidateMetaData(server: string, options: MetaDataCacheOptions = {}): boolean {
+  if (!server) return false
+  try {
+    clearMetaDataCache(server, options)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function scopeSuffix(scope?: string): string {
@@ -99,8 +119,13 @@ export function clearMetaDataCache(server?: string, options: MetaDataCacheOption
 }
 
 /** Offline fallback must never turn a server's explicit refusal into a successful read. */
-function staleOrThrow<T>(cached: { metaData: T } | undefined, error: unknown): T {
-  if (!cached || (error instanceof UiApiError && (error.status === 401 || error.status === 403))) throw error
+function staleOrThrow<T>(server: string, options: MetaDataCacheOptions, cached: { metaData: T } | undefined, error: unknown): T {
+  // Some hosts conceal unauthorized tables with 404. A removed definition is never an offline fallback.
+  if (error instanceof UiApiError && [401, 403, 404, 410].includes(error.status)) {
+    if (options.current?.() !== false) invalidateMetaData(server, options)
+    throw error
+  }
+  if (!cached || options.current?.() === false) throw error
   return cached.metaData
 }
 
@@ -119,10 +144,12 @@ export async function getMetaData(server: string, fetchImpl: typeof fetch, optio
     try { writeCachedVersion(server, v, options) } catch { /* best-effort cache write */ }
     version = v.apiVersion
     const metaData = (await callOperation(server, 'getMetaData', {}, fetchImpl)).data as MetaDataDocument
-    try { writeCachedMetaData(server, metaData, version, options) } catch { /* best-effort cache write */ }
+    if (options.current?.() !== false) {
+      try { writeCachedMetaData(server, metaData, version, options) } catch { /* best-effort cache write */ }
+    }
     return metaData
   } catch (error) {
-    return staleOrThrow(cached, error)
+    return staleOrThrow(server, options, cached, error)
   }
 }
 
@@ -162,10 +189,12 @@ export async function getTableMetaData<T = unknown>(server: string, table: strin
   if (options.offline && !cached) throw new Error(`No cached metadata for table "${table}"; run any qqq command once to fill the cache.`)
   try {
     const metaData = (await callOperation(server, 'getTableMetaData', { path: { tableName: table } }, fetchImpl)).data as T
-    try { writeCachedTableMeta(server, table, metaData, options) } catch { /* best-effort cache write */ }
+    if (options.current?.() !== false) {
+      try { writeCachedTableMeta(server, table, metaData, options) } catch { /* best-effort cache write */ }
+    }
     return metaData
   } catch (error) {
-    return staleOrThrow(cached, error)
+    return staleOrThrow(server, options, cached, error)
   }
 }
 

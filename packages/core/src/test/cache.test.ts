@@ -4,13 +4,13 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import {
-  clearMetaDataCache, getMetaData, getServerVersion, getTableMetaData, readCachedMetaData,
+  clearMetaDataCache, invalidateMetaData, terminalMetaDataScope, getMetaData, getServerVersion, getTableMetaData, readCachedMetaData,
   readCachedTableMeta, writeCachedMetaData, writeCachedTableMeta,
 } from '../metadata/cache.js'
 
@@ -36,6 +36,53 @@ test('metadata is fetched once, served from the cache while fresh, and offline u
     clearMetaDataCache('http://h', { dir })
     assert.equal(readCachedMetaData('http://h', { dir }), undefined)
     await assert.rejects(getMetaData('http://h', fetchImpl, { dir, offline: true }), /No cached metadata/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('clearing one server drops all its table and profile caches and preserves a neighboring port', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqq-cache-origin-'))
+  const server = 'http://localhost:5859'
+  const other = server + '0'
+  try {
+    for (const scope of [undefined, 'alice', 'bob']) {
+      for (const origin of [server, other]) {
+        writeCachedMetaData(origin, { metaDataGeneration: 3 }, undefined, { dir, scope })
+        writeCachedTableMeta(origin, 'pallet', { name: 'pallet' }, { dir, scope })
+      }
+    }
+    clearMetaDataCache(server, { dir })
+    for (const scope of [undefined, 'alice', 'bob']) {
+      assert.equal(readCachedMetaData(server, { dir, scope }), undefined)
+      assert.equal(readCachedTableMeta(server, 'pallet', { dir, scope }), undefined)
+      assert.equal(readCachedMetaData(other, { dir, scope })?.metaDataGeneration, 3)
+      assert.deepEqual(readCachedTableMeta(other, 'pallet', { dir, scope }), { name: 'pallet' })
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('late metadata cannot refill the cache and a cache write error does not replay a decision', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qqq-cache-late-'))
+  const server = 'http://fake.test'
+  const scope = terminalMetaDataScope('alice', {})
+  assert.notEqual(scope, terminalMetaDataScope('bob', {}))
+  assert.notEqual(scope, terminalMetaDataScope('alice', { QQQ_TOKEN: 'temporary' }))
+  const options = { dir, scope, current: () => false }
+  try {
+    await getMetaData(server, async () => Response.json({}), options)
+    await getTableMetaData(server, 'pallet', async () => Response.json({}), options)
+    assert.equal(readCachedMetaData(server, options), undefined)
+    assert.equal(readCachedTableMeta(server, 'pallet', options), undefined)
+    assert.equal(invalidateMetaData('', options), false)
+    assert.equal(invalidateMetaData(server, options), true)
+    writeCachedMetaData(server, {}, undefined, options)
+    const file = join(dir, readdirSync(dir)[0]!)
+    rmSync(file)
+    mkdirSync(file)
+    assert.equal(invalidateMetaData(server, options), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -80,6 +127,12 @@ test('explicit refresh never reuses a fresh cache and corrupt or cleared entries
     await assert.rejects(getTableMetaData(server, 'person', denied, refresh), { status: 401 })
     await assert.rejects(getServerVersion(server, denied, refresh), { status: 401 })
 
+    // The refusal evicted every cached definition. Seed real files before testing corrupt JSON.
+    assert.deepEqual(readdirSync(dir), [])
+    await getServerVersion(server, async () => Response.json(version), options)
+    writeCachedMetaData(server, { metaDataGeneration: 2 }, version.apiVersion, options)
+    writeCachedTableMeta(server, 'person', table, options)
+    assert.equal(readdirSync(dir).length, 3)
     for (const name of readdirSync(dir)) writeFileSync(join(dir, name), '{')
     assert.equal(readCachedMetaData(server, options), undefined)
     assert.equal(readCachedTableMeta(server, 'person', options), undefined)
@@ -93,7 +146,7 @@ test('explicit refresh never reuses a fresh cache and corrupt or cleared entries
   }
 })
 
-for (const status of [401, 403, 503]) {
+for (const status of [401, 403, 404, 410, 503]) {
   test(`cached metadata and table definitions handle HTTP ${status} on revalidation`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'qqq-cache-auth-'))
     const server = 'http://fake.test'
@@ -117,6 +170,8 @@ for (const status of [401, 403, 503]) {
         const rejected = (e: unknown) => e instanceof UiApiError && e.status === status
         await assert.rejects(metadata, rejected)
         await assert.rejects(definition, rejected)
+        assert.equal(readCachedMetaData(server, options), undefined)
+        assert.equal(readCachedTableMeta(server, 'person', options), undefined)
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })

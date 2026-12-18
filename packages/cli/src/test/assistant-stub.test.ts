@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { linkCommand, plainAnswer, renderAnswer } from '../commands/assistant.js'
+import { AnswerRenderer, linkCommand, plainAnswer, renderAnswer } from '../commands/assistant.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TEST_SOURCE } from './harness.js'
@@ -13,6 +13,21 @@ import { runCli, sandbox } from './harness.js'
 import { StubResponse, startStub, type J, type Stub } from './stub.js'
 
 const sse = (events: J[]) => events.map((e, i) => `event: ${String(e.type)}\nid: ${i + 1}\ndata: ${JSON.stringify({ seq: i + 1, ...e })}\n\n`).join('')
+
+test('streamed lists, continuations and tables survive any split in a marker', () => {
+  for (const text of [
+    'Pallet PAL-102\n- 2 × 15 = 30\n- Plus loose units = 3\n- 30 + 3 = 33\n\nSaved.',
+    'Steps\r\n1. Receive\r\n2. Inspect\r\n  twice\r\n3. File the report',
+    '| Role | Can do |\n| --- | --- |\n| Supervisors | Read |\n| Managers | Edit |\n\nDone.',
+  ]) {
+    const expected = renderAnswer({ text, links: [] }).text
+    for (let i = 1; i < text.length; i++) {
+      const renderer = new AnswerRenderer()
+      const output = [renderer.next(text.slice(0, i), false), renderer.next(text, true)]
+      assert.equal(output.filter(Boolean).join('\n\n'), expected, 'split at ' + i)
+    }
+  }
+})
 
 const TURN = sse([
   { type: 'message.start', turnId: 4, conversationId: 12, userMessageId: 1, messageId: 2 },

@@ -21,7 +21,7 @@
     "test": "npm test --workspaces --if-present && npm run test:scripts",
     "fuzz": "node scripts/fuzz.mjs",
     "coverage:cache": "node --experimental-test-coverage --test-coverage-lines=100 --test-coverage-include=**/metadata/cache.js --test packages/core/dist/test/cache.test.js",
-    "test:scripts": "node --test scripts/update-packaging.test.mjs scripts/release-gates.test.mjs scripts/mock.test.mjs",
+    "test:scripts": "node --test scripts/merge-spec.test.mjs scripts/update-packaging.test.mjs scripts/release-gates.test.mjs scripts/mock.test.mjs",
     "mock": "prism mock --dynamic --port 4010 packages/ui-api-client/openapi/qqq-v1.json",
     "prepublishOnly": "npm run build",
     "lint": "node scripts/lint.mjs",

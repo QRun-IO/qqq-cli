@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BACK, ProcessCancelledError, ProcessError, checkInputRecords, hasInputs, inputFields, runProcess, type ProcessMeta, type ProcessStep } from '../process/runner.js'
-import { buildScreen, downloadReference, screenToText, summaryLines, type ScreenBlock } from '../process/screen.js'
+import { buildScreen, downloadReference, screenToText, summaryLines, summaryRecords, type ScreenBlock } from '../process/screen.js'
 
 type Handler = (request: Request, url: URL) => Promise<unknown> | unknown
 
@@ -236,7 +236,28 @@ test('screens: help content, HELP_TEXT preview, WIDGET named and ad hoc, Google 
   assert.deepEqual(adhoc.blocks, [{ kind: 'children', blocks: [[{ kind: 'text', text: 'Hello Avery' }]] }])
   assert.deepEqual(downloadReference({ downloadFileName: 'a.csv', storageTableName: 't', storageReference: 'r' }), { fileName: 'a.csv', query: { storageTableName: 't', storageReference: 'r' } })
   assert.equal(downloadReference({ downloadFileName: 'a.csv' }), undefined)
-  assert.deepEqual(summaryLines([{ status: 'OK', tableName: 'person', recordId: 4, linkPreText: 'Created ', linkText: 'Avery' }]), [{ status: 'OK', count: undefined, message: 'Created Avery', bullets: undefined, link: 'person 4' }])
+  assert.deepEqual(summaryLines([{ status: 'OK', tableName: 'person', recordId: 4, linkPreText: 'Created ', linkText: 'Avery' }]), [{ status: 'OK', count: undefined, message: 'Created Avery', bullets: undefined, link: 'person 4', record: { tableName: 'person', primaryKey: '4' } }])
+})
+
+test('only explicit record summaries supply navigation, regardless of the display text', () => {
+  const lines = summaryLines([
+    { status: 'OK', tableName: 'person', recordId: 0, linkText: 'person 3' },
+    { status: 'OK', tableName: 'person', recordId: '0' },
+    { status: 'INFO', tableName: 'person', recordId: 'QP-13' },
+    { status: 'ERROR', tableName: 'person', recordId: 7 },
+    { status: 'OK', tableName: 'person', filter: { equals: 9 } },
+    { status: 'OK', tableName: 'person', primaryKeys: [8] },
+    { tableName: 'person', recordId: '../foo' },
+    { tableName: 'person', recordId: { id: '9' } },
+    { tableName: 'person', recordId: '--help' },
+    { tableName: 'person', recordId: 9007199254740992 },
+    { tableName: 'person; false', recordId: '1' },
+    { tableName: 'person', recordId: '42\n' },
+  ])
+  assert.deepEqual(summaryRecords([{ kind: 'summary', lines }]), [
+    { tableName: 'person', primaryKey: '0' }, { tableName: 'person', primaryKey: 'QP-13' },
+  ])
+  assert.deepEqual(summaryRecords([{ kind: 'view', pairs: [] }]), [])
 })
 
 

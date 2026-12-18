@@ -88,6 +88,33 @@ test('SSE frames split across chunks and CRLF; pings and comments dropped', () =
   assert.equal(out[0]!.text, 'Hi')
 })
 
+test('model text resumes after a tool as a new paragraph in streamed and saved answers', () => {
+  const live = emptyAnswer(42)
+  applyAssistantEvent(live, { type: 'text.delta', text: 'Looking up pallets.' })
+  applyAssistantEvent(live, { type: 'tool.start', toolCallId: 'read', name: 'query_records' })
+  applyAssistantEvent(live, { type: 'tool.result', toolCallId: 'read', outcome: 'OK' })
+  assert.equal(live.text, 'Looking up pallets.')
+  applyAssistantEvent(live, { type: 'text.delta', text: '' })
+  applyAssistantEvent(live, { type: 'turn.phase', phase: 'writing' })
+  applyAssistantEvent(live, { type: 'text.delta', text: '**To' })
+  applyAssistantEvent(live, { type: 'text.delta', text: 'tal**' })
+  applyAssistantEvent(live, { type: 'tool.result', name: 'present_results', outcome: 'OK' })
+  applyAssistantEvent(live, { type: 'text.delta', text: ' 208 units.' })
+  const saved = answerFromMessage(42, {
+    id: 8, role: 'ASSISTANT', status: 'COMPLETE', turnId: 3, createDate: '2026-12-18T00:00:00Z',
+    parts: [
+      { type: 'text', text: 'Looking up pallets.' },
+      { type: 'tool', name: 'query_records', outcome: 'OK' },
+      { type: 'record_refs', refs: [] },
+      { type: 'text', text: '**Total**' },
+      { type: 'tool', name: 'present_results', outcome: 'OK' },
+      { type: 'text', text: ' 208 units.' },
+    ],
+  })
+  assert.equal(live.text, 'Looking up pallets.\n\n**Total** 208 units.')
+  assert.equal(saved.text, live.text)
+})
+
 test('ask creates a conversation with the page context, streams the turn, folds the answer', async () => {
   const { calls, requests, assistant } = fake({ enabled: true, model: 'llama3.3' }, frames(TURN))
   const seen: string[] = []
@@ -233,6 +260,23 @@ test('pending_action, history, widget, records, record renders and presentation 
   assert.deepEqual(answer.promptActions, [{ label: 'Drill down', prompt: 'show open orders' }])
   assert.deepEqual(answer.navigations, ['/app/company/1'])
   assert.equal(answer.text, 'Done')
+})
+
+test('persisted Studio batches and scripts keep their review action without embedding protected details', () => {
+  for (const toolName of ['studio_script', 'studio_create_records']) {
+    for (const kind of [{ toolName }, { toolName: 'update_record', actionKind: toolName }]) {
+      const answer = answerFromMessage(9, {
+        id: 42, role: 'ASSISTANT', status: 'COMPLETE', turnId: 7, createDate: '2026-12-10T00:00:00Z',
+        parts: [{ type: 'tool', toolCallId: 't1', name: toolName, outcome: 'OK', render: {
+          type: 'pending_action', actionId: 15, ...kind, summary: 'Proposal',
+          changes: [{ field: 'Review', label: 'Review', value: 'private data' }],
+        } }],
+      })
+      assert.equal(answer.pendingActions?.[0]?.actionKind, toolName)
+      assert.deepEqual(answer.pendingActions?.[0]?.changes, [])
+      assert.doesNotMatch(JSON.stringify(answer.renders), /private data/)
+    }
+  }
 })
 
 test('answerFromMessage reconstructs persisted parts including pending_action and presentation', () => {

@@ -87,6 +87,10 @@ Flag convention: `-o, --out <file>` is the output file on every command that wri
 Exit codes: 0 ok, 1 error, 2 usage or bad filter, 3 auth, 4 server unreachable or rate limited,
 5 not found, 6 validation, 70 server error, 130 interrupted.
 
+An Assistant decision can fail even when the server accepts the request. `assistant confirm` returns
+success only for `EXECUTED` and `assistant reject` only for `REJECTED`. For other action states the CLI
+prints the result and exits with code 1. Review the result before requesting a new proposal.
+
 ## History
 
 `qqq history` lists everything you did on the profile in use, with the CLI and in the terminal UI, like
