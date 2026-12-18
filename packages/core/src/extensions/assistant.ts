@@ -233,7 +233,7 @@ export type AssistantPendingActionStatus = 'PREPARING' | 'PENDING' | 'RUNNING' |
 
 export interface AssistantPendingAction {
   id: number
-  /** Current review from the individual action resource. */
+  /** Returned by the individual action endpoint for a currently authorized review. */
   changes?: AssistantPendingActionChange[]
   status: AssistantPendingActionStatus
   toolName: string
@@ -522,6 +522,18 @@ export function emptyAnswer(conversationId: number): AssistantAnswer {
   return { conversationId, text: '', status: 'RUNNING', notices: [], numbers: [], links: [], tools: [] }
 }
 
+// A tool can separate two model replies in one message. Keep this transient
+// state off the public answer, and leave consecutive text fragments untouched.
+const afterTool = new WeakSet<AssistantAnswer>()
+
+function appendAnswerText(answer: AssistantAnswer, text: unknown): void {
+  if (typeof text !== 'string' || !text) return
+  if (afterTool.delete(answer) && answer.text && !/\s$/.test(answer.text) && !/^\s/.test(text)) {
+    answer.text += '\n\n'
+  }
+  answer.text += text
+}
+
 /** Folds one stream event into the answer (returns the same object, changed). */
 export function applyAssistantEvent(answer: AssistantAnswer, event: AssistantEvent): AssistantAnswer {
   if (typeof event.seq === 'number' && event.seq > 0) {
@@ -544,9 +556,10 @@ export function applyAssistantEvent(answer: AssistantAnswer, event: AssistantEve
     }
     case 'text.delta':
       answer.phase = 'writing'
-      if (typeof event.text === 'string') answer.text += event.text
+      appendAnswerText(answer, event.text)
       break
     case 'tool.start': {
+      afterTool.add(answer)
       const name = String(event.name ?? '')
       const summary = String(event.summary ?? '')
       const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : undefined
@@ -556,6 +569,7 @@ export function applyAssistantEvent(answer: AssistantAnswer, event: AssistantEve
       break
     }
     case 'tool.result': {
+      afterTool.add(answer)
       const name = String(event.name ?? '')
       const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : undefined
       const open = [...answer.tools].reverse().find((t) => (toolCallId ? t.toolCallId === toolCallId : t.name === name) && t.outcome === undefined)
@@ -610,9 +624,10 @@ export function answerFromMessage(conversationId: number, message: AssistantStor
     if (!part || typeof part !== 'object') continue
     switch (part.type) {
       case 'text':
-        if (typeof part.text === 'string') answer.text += part.text
+        appendAnswerText(answer, part.text)
         break
       case 'tool': {
+        afterTool.add(answer)
         const toolCallId = typeof part.toolCallId === 'string' ? part.toolCallId : undefined
         const outcome = typeof part.outcome === 'string' ? part.outcome : undefined
         answer.tools.push({
@@ -682,7 +697,9 @@ function actionChanges(raw: unknown): AssistantPendingActionChange[] {
 function parsePendingActionRender(render: Json): AssistantPendingActionRender | undefined {
   const actionId = num(render.actionId)
   if (actionId === undefined) return undefined
-  const changes = actionChanges(render.changes)
+  const toolName = str(render.toolName) || 'update_record'
+  const actionKind = str(render.actionKind) || (toolName.startsWith('studio_') ? toolName : undefined)
+  const changes = actionKind === 'studio_script' || actionKind === 'studio_create_records' ? [] : actionChanges(render.changes)
   const records: AssistantPendingActionRecord[] = asList(render.records).map((r) => ({
     id: typeof r.id === 'number' || typeof r.id === 'string' ? r.id : '',
     label: str(r.label) || str(r.id),
@@ -692,8 +709,8 @@ function parsePendingActionRender(render: Json): AssistantPendingActionRender | 
   return {
     type: 'pending_action',
     actionId,
-    toolName: str(render.toolName) || 'update_record',
-    ...(typeof render.actionKind === 'string' && render.actionKind ? { actionKind: render.actionKind } : {}),
+    toolName,
+    ...(actionKind ? { actionKind } : {}),
     ...(typeof render.processName === 'string' && render.processName ? { processName: render.processName } : {}),
     ...(typeof render.processLabel === 'string' && render.processLabel ? { processLabel: render.processLabel } : {}),
     tableName: str(render.tableName),

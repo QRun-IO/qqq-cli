@@ -10,7 +10,7 @@
 
 import type { Command } from 'commander'
 import { UiApiError, unwrap, type UiApiClient } from '@qrun-io/qqq-ui-api-client'
-import { Assistant, Collaboration, Printing, downloadProcessFile, missingQBitMessage, runProcess, type ProcessMeta, ExtensionNotInstalledError, OperationInputError, ExtensionRegistry, KNOWN_EXTENSIONS, FilterSyntaxError, OUTPUT_FORMATS, ProcessError, UnsafeFileNameError, defaultTimeZone, type DisplayOptions, applyQuery, callOperation, defaultFormat, extensionRegistry, getMetaData, getTableMetaData, render, type CallInput, type CallResult, type MetaDataDocument, type OutputFormat, type Printable } from '@qrun-io/qqq-core'
+import { Assistant, invalidateMetaData, terminalMetaDataScope, Collaboration, Printing, downloadProcessFile, missingQBitMessage, runProcess, type ProcessMeta, ExtensionNotInstalledError, OperationInputError, ExtensionRegistry, KNOWN_EXTENSIONS, FilterSyntaxError, OUTPUT_FORMATS, ProcessError, UnsafeFileNameError, defaultTimeZone, type DisplayOptions, applyQuery, callOperation, defaultFormat, extensionRegistry, getMetaData, getTableMetaData, render, type CallInput, type CallResult, type MetaDataDocument, type OutputFormat, type Printable } from '@qrun-io/qqq-core'
 import { openRealtimeStream } from '@qrun-io/qqq-ui-api-client'
 import { CLIENT_CHANNEL, authenticatedFetch, clientFor, currentToken, selectTarget, sessionCookieHeaderFor, target, type Target } from './session.js'
 
@@ -149,14 +149,24 @@ export class Context {
     return applyQuery(data, this.options.query)
   }
 
+  /** Keep the decision receipt visible even if local cache maintenance fails. */
+  metadataChanged(): void {
+    if (!invalidateMetaData(this.server)) io.err('Could not clear the local metadata cache. Run qqq cache clear before browsing.\n')
+  }
+
+  /** Explicit listings revalidate because a different client can publish between CLI invocations. */
+  catalog(): Promise<MetaDataDocument> {
+    return this.metaData({ ttlSeconds: 0 })
+  }
+
   /** The server's metadata, from the on-disk cache when fresh. */
-  metaData(options: { refresh?: boolean } = {}): Promise<MetaDataDocument> {
-    return getMetaData(this.server, authenticatedFetch(this.target), options)
+  metaData(options: { refresh?: boolean; ttlSeconds?: number } = {}): Promise<MetaDataDocument> {
+    return getMetaData(this.server, authenticatedFetch(this.target), { ...options, scope: terminalMetaDataScope(this.target.name) })
   }
 
   /** A table's definition, cached for five minutes (fields, sections, capabilities). */
-  tableMeta<T = Record<string, unknown>>(table: string, options: { refresh?: boolean } = {}): Promise<T> {
-    return getTableMetaData<T>(this.server, table, authenticatedFetch(this.target), options)
+  tableMeta<T = Record<string, unknown>>(table: string, options: { refresh?: boolean; ttlSeconds?: number } = {}): Promise<T> {
+    return getTableMetaData<T>(this.server, table, authenticatedFetch(this.target), { ...options, scope: terminalMetaDataScope(this.target.name) })
   }
 
   /** The server's extensions (GET /version, cached with the metadata). */

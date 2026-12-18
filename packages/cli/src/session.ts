@@ -19,7 +19,7 @@ import {
   UiApiError, createUiApiClient, getNativeSignInConfig, isExpiring, keepIdToken, refreshTokens, withCsrfHeader,
   type NativeSignInConfig, type TokenSet, type UiApiClient,
 } from '@qrun-io/qqq-ui-api-client'
-import { defaultSecretStore, readConfig, removeStoredLogin, resolveProfile, sessionCookieHeader, type LocalLogoutResult, type StoredLogin as CoreStoredLogin, upsertProfile, type ResolvedProfile, type SecretStore } from '@qrun-io/qqq-core'
+import { defaultSecretStore, invalidateMetaData, readConfig, removeStoredLogin, resolveProfile, sessionCookieHeader, type LocalLogoutResult, type StoredLogin as CoreStoredLogin, upsertProfile, type ResolvedProfile, type SecretStore } from '@qrun-io/qqq-core'
 
 import { CLI_VERSION } from './version.js'
 
@@ -68,6 +68,7 @@ function account(t: Target): string {
 export async function saveLogin(t: Target, login: StoredLogin, options: { moveProfile?: boolean } = {}): Promise<void> {
   if (!t.movedFrom || options.moveProfile) upsertProfile(t.name, { server: t.server })
   await secrets().set(account(t), JSON.stringify(login))
+  invalidateMetaData(t.server)
 }
 
 /**

@@ -16,6 +16,7 @@
  */
 
 import { existsSync } from 'node:fs'
+import { invalidateMetaData } from '../metadata/cache.js'
 import { join } from 'node:path'
 import { LogoutResponseError, parseLogoutResponse, redactedErrorText, withCsrfHeader, type LogoutResponse } from '@qrun-io/qqq-ui-api-client'
 import { callOperation } from '../api/call.js'
@@ -79,6 +80,7 @@ export async function removeStoredLogin(store: SecretStore, target: Pick<Resolve
   const stores = [store, ...(options.fallbacks ?? fallbackSecretStores(store, options.env))]
   const results: StoreRemoval[] = []
   for (const s of stores) results.push(await removeFrom(s, account))
+  invalidateMetaData(target.server)
   const outcome: CredentialRemoval = results.some((r) => r.outcome === 'failed') ? 'failed' : results.some((r) => r.outcome === 'deleted') ? 'deleted' : 'absent'
   return { outcome, stores: results }
 }

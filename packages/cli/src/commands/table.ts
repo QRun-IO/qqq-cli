@@ -150,7 +150,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
     .option('-a, --app <name>', 'only tables in this app')
     .action(async (options: { app?: string }) => {
       const c = ctx()
-      const metaData = await c.metaData() as unknown as Json
+      const metaData = await c.catalog() as unknown as Json
       // a DISABLED table (deny behavior) is listed with its permissions false: shown with the reason
       let tables = Object.values((metaData.tables ?? {}) as Record<string, Json>).filter((t) => !t.isHidden)
       if (options.app) {
@@ -177,7 +177,7 @@ export function registerTable(program: Command, ctx: () => Context): void {
     .description("A table's fields, sections and capabilities.")
     .action(async (name: string) => {
       const c = ctx()
-      const meta = await tableMeta(c, name)
+      const meta = await c.tableMeta<Json>(name, { ttlSeconds: 0 })
       const fields = Object.values((meta.fields ?? {}) as Record<string, Json>).map((f) => ({
         name: f.name, label: f.label, type: f.type, required: f.isRequired ? 'yes' : '', editable: f.isEditable === false ? 'no' : 'yes',
         possibleValues: f.possibleValueSourceName ?? '', hidden: f.isHidden ? 'yes' : '',

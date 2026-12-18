@@ -34,9 +34,18 @@ export class PickerOverlay implements Overlay {
     this.fetch()
   }
 
+  private dismiss(): void {
+    clearTimeout(this.timer)
+    this.generation++
+    this.store.closeOverlay(this)
+  }
+
   fetch(): void {
+    clearTimeout(this.timer)
     const gen = ++this.generation
     this.loading = true
+    this.error = undefined
+    this.options = []
     this.session.options(this.field, this.search.value, 100).then((options) => {
       if (gen !== this.generation) return
       this.options = options
@@ -53,10 +62,8 @@ export class PickerOverlay implements Overlay {
   }
 
   onKey(key: Key): void {
-    if (key.name === 'escape') {
-      clearTimeout(this.timer)
-      return this.store.closeOverlay(this)
-    }
+    if (key.name === 'escape') return this.dismiss()
+    const before = this.search.value
     if (key.name === 'down') this.index = Math.min(Math.max(0, this.options.length - 1), this.index + 1)
     else if (key.name === 'up') this.index = Math.max(0, this.index - 1)
     else if (key.name === 'pagedown') this.index = Math.min(Math.max(0, this.options.length - 1), this.index + 10)
@@ -64,12 +71,17 @@ export class PickerOverlay implements Overlay {
     else if (key.name === 'return') {
       const o = this.options[this.index]
       if (!o) return
-      this.store.closeOverlay(this)
+      this.dismiss()
       this.onPick(o)
     } else if (key.ctrl && key.name === 'd') {
-      this.store.closeOverlay(this)
+      this.dismiss()
       this.onPick(null)
-    } else if (this.search.handle(key)) {
+    } else if (this.search.handle(key) && this.search.value !== before) {
+      // The old results become stale as soon as the query changes, including during debounce.
+      this.generation++
+      this.options = []
+      this.error = undefined
+      this.loading = true
       this.index = 0
       clearTimeout(this.timer)
       this.timer = setTimeout(() => this.fetch(), 150)

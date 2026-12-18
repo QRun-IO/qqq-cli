@@ -16,6 +16,7 @@
  */
 
 import { createSession, isExpiring, keepIdToken, refreshTokens, withCsrfHeader, type NativeSignInConfig, type TokenSet } from '@qrun-io/qqq-ui-api-client'
+import { invalidateMetaData } from '../metadata/cache.js'
 import { upsertProfile, type ResolvedProfile } from './profiles.js'
 import type { SecretStore } from './keyring.js'
 
@@ -80,6 +81,7 @@ export async function readLogin(store: SecretStore, target: Pick<ResolvedProfile
 export async function writeLogin(store: SecretStore, target: Pick<ResolvedProfile, 'name' | 'server'>, login: StoredLogin, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   upsertProfile(target.name, { server: target.server }, {}, env)
   await store.set(loginAccount(target), JSON.stringify(login))
+  invalidateMetaData(target.server)
 }
 
 /**
@@ -87,6 +89,7 @@ export async function writeLogin(store: SecretStore, target: Pick<ResolvedProfil
  * none. Throws when the store failed (see `removeStoredLogin` for every store and the outcome).
  */
 export async function deleteLogin(store: SecretStore, target: Pick<ResolvedProfile, 'name' | 'server'>): Promise<boolean> {
+  invalidateMetaData(target.server)
   return store.delete(loginAccount(target))
 }
 

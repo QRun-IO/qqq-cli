@@ -284,10 +284,62 @@ test('Live updates off: screens ignore events and their channels are not subscri
   expect(h!.store.live.subscribed()).toEqual(['table:person'])
 })
 
-test('metadata.changed flashes the reload hint', async () => {
+test('metadata.changed updates navigation and search without leaving the current screen', async () => {
   const { stream } = await live()
+  const store = h!.store
+  const screen = store.screen
+  const sidebar = store.sidebar
+  const original = store.meta!
+  const pallet = { name: 'pallet', label: 'Warehouse pallets' }
+  store.client!.metaData = async refresh => {
+    expect(refresh).toBe(true)
+    return { ...original, tables: { pallet }, appTree: [{ ...pallet, type: 'TABLE' }] }
+  }
   stream.push('metadata.changed', { generation: 5 })
-  await waitFor(h!, (f) => f.includes("the server's metadata changed") && f.includes('Ctrl+R reloads'))
+  await waitFor(h!, () => Boolean(store.meta?.tables?.pallet))
+  expect(store.meta?.appTree).toEqual([{ ...pallet, type: 'TABLE' }])
+  expect(store.index!.search('pallet').entries.length).toBeGreaterThan(0)
+  expect(store.sidebar).toBe(sidebar)
+  expect(store.screen).toBe(screen)
+  store.client!.metaData = async () => original
+  // A missed change can arrive as a general resync after reconnect.
+  stream.push('resync', {})
+  await waitFor(h!, () => !store.meta?.tables?.pallet)
+  expect(store.index!.search('pallet').entries).toHaveLength(0)
+})
+
+test('a failed refresh hides stale navigation and Ctrl+R restores the current authorized menu', async () => {
+  const { stream } = await live()
+  const store = h!.store
+  const original = store.meta!
+  store.client!.metaData = async () => { throw new Error('denied') }
+  stream.push('metadata.changed', { generation: 7 })
+  await waitFor(h!, () => Boolean(store.flashText?.text.includes('Ctrl+R retries')))
+  expect(store.meta).toEqual({})
+  expect(store.index!.search('person').entries).toHaveLength(0)
+  store.client!.metaData = async () => original
+  await press(h!, () => h!.setup.mockInput.pressKey('r', { ctrl: true }))
+  await waitFor(h!, () => Boolean(store.meta?.tables?.person))
+  expect(store.index!.search('person').entries.length).toBeGreaterThan(0)
+})
+
+test('a burst of metadata changes discards the old snapshot and a replaced session cannot restore it', async () => {
+  await live()
+  const store = h!.store
+  const reads: Array<(m: NonNullable<typeof store.meta>) => void> = []
+  store.client!.metaData = () => new Promise(resolve => reads.push(resolve))
+  store.reloadMetadata()
+  store.reloadMetadata()
+  store.reloadMetadata()
+  expect(reads).toHaveLength(1)
+  const original = store.meta
+  reads[0]!({ metaDataGeneration: 'stale' })
+  await waitFor(h!, () => reads.length === 2)
+  expect(store.meta).toBe(original)
+  store.authGeneration++
+  reads[1]!({ metaDataGeneration: 'old-user' })
+  await press(h!, () => undefined)
+  expect(store.meta).toBe(original)
 })
 
 // ---- notifications ----

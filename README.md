@@ -117,8 +117,7 @@ Employment Info  Annual Salary  $75,003.50
 associations: pets (--associations lists the child records)
 ```
 
-**Run a process** (every step screen is supported; values come from `-v`, records from `-r`, and
-anything missing is asked for):
+**Run a process** with `-v` for values and `-r` for records. The CLI prompts for missing inputs on a terminal. When a completed process links to a record, the text output includes a `qqq table get` command for simple table and key names. In the TUI press `o` on the result to open a record. If there are several, choose one from the list. Enter still closes the result.
 
 ```console
 $ qqq process run greetInteractive -r 1,2 -v greetingPrefix=Hi
@@ -132,7 +131,66 @@ Id  First Name  Greeting Message
 (2 records)
 ```
 
-**Export** to CSV, XLSX, JSON or TSV:
+**Edit process rows**
+
+Run `qqq process describe <process>` to find inline row builders. A field like
+`columnRows[].columnLabel` belongs to one entry in the `columnRows` array.
+Use `--interactive` to enter the rows in order. After the initial rows, type `add`,
+`edit 2` or `remove 2` to change the list. Press Enter to continue.
+
+If your host includes QBit Studio and you have design permission, try these commands.
+
+```sh
+qqq process describe studioNewTable
+qqq process run studioNewTable --interactive
+qqq process run studioAddIndex --interactive
+```
+
+To save a private draft from a file, put the following JSON in `locations.json` and run
+`qqq process run studioNewTable --no-prompt --values-json locations.json`. The process saves
+a new draft each time. The example leaves publication off.
+
+```json
+{
+  "tableLabel": "Storage locations",
+  "columnRows": [
+    { "columnLabel": "Lot", "columnType": "Text", "requiredColumn": true },
+    { "columnLabel": "Depot", "columnType": "Text", "requiredColumn": true },
+    { "columnLabel": "Bin", "columnType": "Text", "requiredColumn": true }
+  ],
+  "approveRelease": false
+}
+```
+
+In the TUI, open `:studio` and select a saved draft. **Add a table to this app**,
+**Add an index** and **Change an index** open the host's QQQ forms when available.
+Tab moves through fields. Enter opens the current picker. F7 adds a row and F8
+asks before removing the selected row. Ctrl+S continues to the next step.
+Review the column order and any change to uniqueness before deciding whether to publish.
+
+### Seeing a published change
+
+An Assistant card labeled **Save and publish** covers the whole proposed design.
+For a draft, ask to save without publishing. A separate **Create all records** card
+can cover a batch of related rows. Use Review details before confirming it.
+
+After publication or archive, the terminal invalidates cached definitions for that server.
+The TUI reloads its Apps tree and search index on the QQQ `metadata.changed` and
+`resync` events. An open form stays in place. If the menu cannot load, press Ctrl+R
+outside the command line to try the metadata read again. Check the decision status
+before attempting another write.
+
+Run `qqq apps`, `qqq table list`, `qqq table describe <table>` or `qqq process list`
+to recheck the catalog after changes from another client. These reads can use a previous
+snapshot during a connection outage. A server refusal or missing resource clears cached
+metadata. The server checks every operation with your sign-in.
+
+Shell completion stays offline. Its cache is separate for each server, profile and
+`QQQ_TOKEN` override. The new cache keys ignore files written by earlier releases.
+Run `qqq cache refresh` to populate the menu for the current sign-in.
+Run `qqq cache clear` to forget that server's current cache across profiles.
+
+**Export** to CSV, XLSX, JSON or TSV.
 
 ```console
 $ qqq table export person -w "id <= 5" --fields id,firstName,email -o people.csv

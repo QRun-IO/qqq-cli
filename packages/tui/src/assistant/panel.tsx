@@ -29,6 +29,7 @@ import {
   assistantAttachmentPolicy,
   assistantContextFor,
   dashboardProposalChanges,
+  studioMetadataChanged,
   checkAssistantAttachment,
   describeAssistantConfig,
   formatAttachmentBytes,
@@ -286,6 +287,17 @@ export class AssistantPanel {
     }
   }
 
+  /** Drop protected details while retaining the conversation and decision status. */
+  closeReviews(): void {
+    for (const ex of this.exchanges) {
+      for (const entry of Object.values(ex.actionStates ?? {})) {
+        entry.reviewing = false
+        entry.loadingReview = false
+        if (entry.action) delete entry.action.changes
+      }
+    }
+  }
+
   /** Fetches the live status of a pending action (`GET /assistant/actions/{id}`). */
   async refreshPendingAction(exchange: Exchange, actionId: number): Promise<void> {
     const seq = (this.actionRefreshSeq.get(actionId) ?? 0) + 1
@@ -293,17 +305,23 @@ export class AssistantPanel {
     const states = (exchange.actionStates ??= {})
     const entry = (states[actionId] ??= {})
     if (entry.action) delete entry.action.changes
+    entry.loadingReview = entry.reviewing
     try {
       const action = await this.assistant().getAction(actionId)
       if (this.actionRefreshSeq.get(actionId) !== seq) return
       if (action.id !== actionId) throw new Error('The server returned a different proposal.')
-      entry.action = this.store.assistantOpen ? action : { ...action, changes: undefined }
+      const wasPending = entry.action?.status === 'PENDING'
+      const showChanges = this.store.assistantOpen && action.status === 'PENDING' &&
+        (entry.reviewing || action.toolName === 'save_dashboard')
+      entry.action = showChanges ? action : { ...action, changes: undefined }
+      if (wasPending && studioMetadataChanged(action)) this.store.reloadMetadata()
       entry.error = undefined
     } catch (e) {
       if (this.actionRefreshSeq.get(actionId) !== seq) return
       // ignore 404 on older servers/stubs without the action endpoint
       if (!(e instanceof Error && /404|not found/i.test(e.message))) entry.error = errorText(e)
     }
+    entry.loadingReview = false
     this.store.bump()
   }
 
@@ -315,15 +333,21 @@ export class AssistantPanel {
     if (confirm && render.actionKind === 'save_dashboard' && !dashboardProposalChanges(render, entry.action).length) return
     entry.busy = true
     this.actionRefreshSeq.set(render.actionId, (this.actionRefreshSeq.get(render.actionId) ?? 0) + 1)
+    entry.reviewing = false
+    entry.loadingReview = false
+    if (entry.action) delete entry.action.changes
     entry.error = undefined
     this.store.bump()
     try {
       const api = this.assistant()
       const decided = confirm ? await api.confirmAction(render.actionId) : await api.rejectAction(render.actionId)
-      entry.action = decided
+      if (decided.id !== render.actionId) throw new Error('The server returned a different proposal.')
+      entry.action = { ...decided, changes: undefined }
       if (decided.status === 'EXECUTED') {
         this.store.flash(decided.resultSummary || `${render.summary} — done`)
-        this.store.screen?.refresh?.()
+        const changed = studioMetadataChanged(decided, render.actionKind)
+        if (changed) this.store.reloadMetadata()
+        if (!changed || this.store.screen?.kind !== 'home') this.store.screen?.refresh?.()
       } else if (decided.status === 'REJECTED') {
         this.store.flash('proposal cancelled; nothing changed')
       } else if (decided.status === 'FAILED') {
@@ -791,6 +815,18 @@ export class AssistantPanel {
         if (ex) {
           this.linkCursor = -1
           void this.decideAction(ex, target.render, false)
+        }
+        return
+      }
+      case 'action-review': {
+        const ex = this.exchanges[target.exchangeIndex]
+        if (ex) {
+          const states = (ex.actionStates ??= {})
+          const entry = (states[target.actionId] ??= {})
+          entry.reviewing = !entry.reviewing
+          if (entry.reviewing) void this.refreshPendingAction(ex, target.actionId)
+          else if (entry.action) delete entry.action.changes
+          this.store.bump()
         }
         return
       }

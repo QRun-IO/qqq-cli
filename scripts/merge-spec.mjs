@@ -73,25 +73,41 @@ function stable(value) {
   return value
 }
 
+const methods = new Set(['get', 'put', 'post', 'patch', 'delete', 'head', 'options', 'trace'])
+
+/** Resolve legacy IDs before comparing operations and assigning extension ownership. */
+function preparePaths(paths) {
+  if (!deriveMissing) return
+  for (const [path, item] of Object.entries(paths)) {
+    for (const [method, operation] of Object.entries(item)) {
+      if (methods.has(method) && !operation.operationId) operation.operationId = deriveOperationId(method, path)
+    }
+  }
+}
+
 const [coreSource, ...extensionSources] = inputs
 const merged = await load(coreSource)
 merged.paths ??= {}
+preparePaths(merged.paths)
 merged.components ??= {}
 merged.components.schemas ??= {}
 merged.tags ??= []
-const extensions = []
+// A host may already expose other installed QBits. Their operations still belong
+// to those extensions when we add another definition to its document.
+const extensions = merged.info['x-qqq-extensions'] ?? []
+if (!Array.isArray(extensions)) throw new Error('invalid x-qqq-extensions index')
 
 for (const source of extensionSources) {
   const doc = await load(source)
   const name = (doc.info?.title ?? '').replace(/^QQQ Middleware API extension: /, '') || source
   const operationIdsOfExtension = []
   const paths = Object.keys(doc.paths ?? {})
-  extensions.push({ name, version: doc.info?.version, description: doc.info?.description, pathPrefix: pathPrefixOf(name, paths), operations: operationIdsOfExtension })
+  preparePaths(doc.paths ?? {})
 
   for (const [path, operations] of Object.entries(doc.paths ?? {})) {
     const target = (merged.paths[path] ??= {})
     for (const [method, operation] of Object.entries(operations)) {
-      if (!['get', 'put', 'post', 'patch', 'delete', 'head', 'options'].includes(method)) {
+      if (!methods.has(method)) {
         target[method] ??= operation // path-level parameters, summary
         continue
       }
@@ -102,6 +118,14 @@ for (const source of extensionSources) {
       }
       target[method] = operation
     }
+  }
+
+  const entry = { name, version: doc.info?.version, description: doc.info?.description, pathPrefix: pathPrefixOf(name, paths), operations: operationIdsOfExtension }
+  const previous = extensions.find((item) => item.name === name)
+  if (!previous) extensions.push(entry)
+  else if (previous.version !== entry.version || previous.pathPrefix !== entry.pathPrefix ||
+    JSON.stringify([...previous.operations].sort()) !== JSON.stringify([...entry.operations].sort())) {
+    throw new Error(`conflicting extension ${name}: check the version, path prefix and operations`)
   }
 
   for (const [schemaName, schema] of Object.entries(doc.components?.schemas ?? {})) {
@@ -120,7 +144,7 @@ for (const source of extensionSources) {
 const operationIds = new Map()
 for (const [path, operations] of Object.entries(merged.paths)) {
   for (const [method, operation] of Object.entries(operations)) {
-    if (!operation.operationId && deriveMissing) operation.operationId = deriveOperationId(method, path)
+    if (!methods.has(method)) continue
     const id = operation.operationId
     if (!id) throw new Error(`no operationId: ${method.toUpperCase()} ${path}`)
     if (operationIds.has(id)) throw new Error(`duplicate operationId ${id}: ${operationIds.get(id)} and ${method.toUpperCase()} ${path}`)
@@ -128,6 +152,17 @@ for (const [path, operations] of Object.entries(merged.paths)) {
   }
 }
 
+const owners = new Map()
+const names = new Set()
+for (const { name, operations } of extensions) {
+  if (!name || names.has(name) || !Array.isArray(operations)) throw new Error(`invalid extension entry: ${name}`)
+  names.add(name)
+  for (const id of operations) {
+    if (!operationIds.has(id)) throw new Error(`unknown operation ${id} in extension ${name}`)
+    if (owners.has(id)) throw new Error(`operation ${id} already belongs to ${owners.get(id)}`)
+    owners.set(id, name)
+  }
+}
 merged.info['x-qqq-extensions'] = extensions
 await writeFile(out, JSON.stringify(merged, null, 2) + '\n')
 console.log(`merged ${1 + extensionSources.length} documents: ${Object.keys(merged.paths).length} paths, ${operationIds.size} operations -> ${out}`)

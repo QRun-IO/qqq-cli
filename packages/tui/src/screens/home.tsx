@@ -221,7 +221,8 @@ export class HomeScreen implements Screen {
         if (s.extensions.has('collaboration')) items.push({ label: 'My work', detail: this.work.get('mywork') ?? '…' })
         if (s.extensions.has('dashboards')) items.push({ label: 'My Dashboards', detail: 'Mine and shared with me', run: () => void s.commands().run('dashboards') })
         if (s.extensions.has('release-notes')) items.push({ label: "What's new", detail: `release notes ${s.extensions.get('release-notes')?.version ?? ''}`, run: () => void s.commands().run('api --list') })
-        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes', 'dashboards'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
+        if (s.extensions.has('studio')) items.push({ label: 'Studio', detail: 'Tables and processes', run: () => void s.commands().run('studio') })
+        for (const e of s.extensions.all()) if (!['alerts', 'collaboration', 'release-notes', 'dashboards', 'studio'].includes(e.name)) items.push({ label: `Extension ${e.name} ${e.version ?? ''}`, detail: trunc(e.description ?? '', 60) })
         if (items.length) out.push({ id, title: PANEL_TITLES[id], grid: false, items })
       } else if (id === 'homeApp') {
         const home = this.homeAppName()
@@ -299,7 +300,7 @@ export class HomeScreen implements Screen {
     this.loaded = false
     this.homeWidgets.clear()
     this.work.clear()
-    this.store.run(this.store.client!.metaData(true).then((m) => this.store.setMeta(m)))
+    this.store.reloadMetadata()
   }
 
   menu(): MenuEntry[] {

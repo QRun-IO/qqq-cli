@@ -10,7 +10,7 @@
  */
 
 import { retryingFetch, type RetryInfo, type RetryOptions } from './retry'
-import { callOperation, getMetaData, getTableMetaData, type CallInput, type CallResult, type MetaDataDocument, type ProcessMeta, type QueryFilter, type QueryRecord } from '@qrun-io/qqq-core'
+import { callOperation, getMetaData, getTableMetaData, invalidateMetaData, terminalMetaDataScope, type CallInput, type CallResult, type MetaDataDocument, type ProcessMeta, type QueryFilter, type QueryRecord } from '@qrun-io/qqq-core'
 
 export const TUI_VERSION = '0.1.0-dev'
 export const TUI_CHANNEL = `tui/qqq ${TUI_VERSION}`
@@ -103,12 +103,13 @@ export class TuiClient {
   /** Told before each retry of a read (the store shows it on the status line). */
   onRetry?: (info: RetryInfo) => void
   private readonly useCache: boolean
-  private tableCache = new Map<string, TableMetaData>()
-  private processCache = new Map<string, ProcessMeta>()
+  // Signal-bound screens share the parent's cache and invalidation boundary.
+  private cache = { scope: '', generation: 0, tables: new Map<string, TableMetaData>(), processes: new Map<string, ProcessMeta>() }
   metaDataFetchedAt?: number
 
-  constructor(options: { server: string; fetch: typeof fetch; useCache?: boolean; retry?: RetryOptions | false }) {
+  constructor(options: { server: string; fetch: typeof fetch; profile?: string; useCache?: boolean; retry?: RetryOptions | false }) {
     this.server = options.server
+    this.cache.scope = terminalMetaDataScope(options.profile ?? 'default')
     this.baseFetch = options.fetch
     this.retryOptions = options.retry ?? {}
     const retry = this.retryOptions
@@ -136,23 +137,31 @@ export class TuiClient {
     return this.data<VersionInfo>('getVersion')
   }
 
+  private cacheOptions(refresh: boolean) {
+    const generation = this.cache.generation
+    return { scope: this.cache.scope, refresh, current: () => generation === this.cache.generation }
+  }
+
   async metaData(refresh = false): Promise<MetaDataDocument> {
-    const doc = this.useCache ? await getMetaData(this.server, this.fetch, { refresh }) : await this.data<MetaDataDocument>('getMetaData')
-    this.metaDataFetchedAt = Date.now()
+    const options = this.cacheOptions(refresh)
+    const doc = this.useCache ? await getMetaData(this.server, this.fetch, options) : await this.data<MetaDataDocument>('getMetaData')
+    if (options.current()) this.metaDataFetchedAt = Date.now()
     return doc
   }
 
   async tableMeta(table: string, refresh = false): Promise<TableMetaData> {
-    if (!refresh && this.tableCache.has(table)) return this.tableCache.get(table)!
-    const meta = this.useCache ? await getTableMetaData<TableMetaData>(this.server, table, this.fetch, { refresh }) : await this.data<TableMetaData>('getTableMetaData', { path: { tableName: table } })
-    this.tableCache.set(table, meta)
+    if (!refresh && this.cache.tables.has(table)) return this.cache.tables.get(table)!
+    const options = this.cacheOptions(refresh)
+    const meta = this.useCache ? await getTableMetaData<TableMetaData>(this.server, table, this.fetch, options) : await this.data<TableMetaData>('getTableMetaData', { path: { tableName: table } })
+    if (options.current()) this.cache.tables.set(table, meta)
     return meta
   }
 
   async processMeta(name: string): Promise<ProcessMeta> {
-    if (this.processCache.has(name)) return this.processCache.get(name)!
+    if (this.cache.processes.has(name)) return this.cache.processes.get(name)!
+    const { current } = this.cacheOptions(false)
     const meta = await this.data<ProcessMeta>('getProcessMetaData', { path: { processName: name } })
-    this.processCache.set(name, meta)
+    if (current()) this.cache.processes.set(name, meta)
     return meta
   }
 
@@ -161,13 +170,21 @@ export class TuiClient {
     // built on the fetch as given, so retries are not stacked; a cancelled screen stops retrying
     const base = this.baseFetch
     const child = new TuiClient({ server: this.server, fetch: ((input: RequestInfo | URL, init?: RequestInit) => base(input, { ...init, signal })) as typeof fetch, useCache: this.useCache, retry: this.retryOptions === false ? false : { ...this.retryOptions, signal } })
+    child.cache = this.cache
     child.onRetry = (info) => this.onRetry?.(info)
     return child
   }
 
   clearCaches(): void {
-    this.tableCache.clear()
-    this.processCache.clear()
+    this.cache.generation++
+    this.cache.tables.clear()
+    this.cache.processes.clear()
+  }
+
+  /** Invalidate both layers before the next forced metadata read. */
+  invalidateMetadata(): boolean {
+    this.clearCaches()
+    return !this.useCache || invalidateMetaData(this.server)
   }
 
   async query(table: string, filter: QueryFilter): Promise<QueryRecord[]> {

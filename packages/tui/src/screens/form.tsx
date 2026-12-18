@@ -93,18 +93,52 @@ export class FormEditor {
   enabled = new Set<string>()
   formError?: string
   saving = false
+  // A picker may need a server lookup after the overlay closes. Apply choices in key order.
+  private pickerWrites = Promise.resolve()
+  private readonly pickerErrors = new Map<string, string>()
   readonly initial: FieldValues
   /** Files chosen for BLOB and FILE_UPLOAD fields (sent as multipart parts). */
   files = new Map<string, { name: string; bytes: Uint8Array; path: string }>()
 
   constructor(private store: AppStore, readonly session: FormSession, readonly order: string[], readonly options: { bulkEdit?: boolean; readOnly?: string[]; submitOnEnter?: () => void } = {}) {
     this.initial = { ...session.values }
+    this.mountFields(order)
+    // the cursor starts on the first field that takes input
+    this.index = Math.max(0, this.names.findIndex((n) => !this.isReadOnly(n)))
+  }
+
+  private mountFields(order: string[]): void {
+    const { session, store } = this
     for (const name of order) {
       const f = session.fields[name]
       if (f && TEXT_TYPES.has(f.type) && !session.hasChoices(name) && !isFileField(f)) this.editors.set(name, dateEditorFor(store, f, session.values[name]) ?? new LineEditor(textOf(session.values[name]), { masked: f.type === 'PASSWORD' }))
     }
-    // the cursor starts on the first field that takes input
-    this.index = Math.max(0, this.names.findIndex((n) => !this.isReadOnly(n)))
+  }
+
+  /** Refresh dynamic rows without losing the other editors' text, files or pending choices. */
+  async updateRows(change: () => string[] | undefined): Promise<void> {
+    if (this.saving) return
+    this.saving = true
+    try {
+      await this.pickerWrites
+      await this.commit(this.current)
+      const focus = change()
+      const names = this.session.promptOrder(this.session.order)
+      const removed = this.order.filter(name => !this.session.fields[name])
+      for (const name of removed) {
+        this.editors.delete(name)
+        this.pickerErrors.delete(name)
+        this.files.delete(name)
+        this.enabled.delete(name)
+      }
+      this.mountFields(names.filter(name => !this.order.includes(name)))
+      this.order.splice(0, this.order.length, ...names)
+      const target = focus?.find(n => !this.isReadOnly(n))
+      this.index = this.landing(Math.max(0, target ? this.names.indexOf(target) : Math.min(this.index, this.names.length - 1)), 1)
+    } finally {
+      this.saving = false
+      this.store.bump()
+    }
   }
 
   get names(): string[] {
@@ -225,9 +259,13 @@ export class FormEditor {
 
   /** Commits everything and validates; returns the problems (empty when the form can be sent). */
   async check(): Promise<Record<string, string>> {
+    await this.pickerWrites
     for (const n of this.names) await this.commit(n)
     const only = this.options.bulkEdit ? [...this.enabled] : undefined
     const problems = this.session.validate(only)
+    for (const [name, problem] of this.pickerErrors) {
+      if (this.inputs.includes(name) && (!only || only.includes(name))) problems[name] = problem
+    }
     return problems
   }
 
@@ -251,15 +289,31 @@ export class FormEditor {
 
   openPicker(name: string, initial = ''): void {
     if (this.session.state(name).disabledBecause) return this.store.flash(`${this.session.fields[name]!.label}: ${this.session.state(name).disabledBecause}`)
-    this.store.open(new PickerOverlay(this.store, this.session, name, (option) => {
-      this.store.run(this.session.set(name, option === null ? null : String(option.id)).then((r) => {
-        if (option) this.session.displayValues[name] = option.label
-        for (const n of r.cleared) this.editors.get(n)?.set('')
+    this.store.open(new PickerOverlay(this.store, this.session, name, option =>
+      this.setChoice(name, option === null ? null : String(option.id), option?.label), initial))
+  }
+
+  private setChoice(name: string, id: string | null, label?: string): void {
+    this.pickerWrites = this.pickerWrites.then(async () => {
+      try {
+        const result = await this.session.set(name, id)
+        if (label !== undefined) this.session.displayValues[name] = label
+        for (const n of result.cleared) {
+          this.editors.get(n)?.set('')
+          this.pickerErrors.delete(n)
+        }
+        this.pickerErrors.delete(name)
         delete this.session.errors[name]
         if (this.options.bulkEdit) this.enabled.add(name)
-        if (option && this.current === name) this.index = Math.min(this.names.length - 1, this.index + 1)
-      }))
-    }, initial))
+        if (id !== null && this.current === name) this.index = Math.min(this.names.length - 1, this.index + 1)
+      } catch (error) {
+        // A failed replacement must never submit an earlier choice (such as Publish).
+        const message = errorText(error)
+        this.session.errors[name] = message
+        this.pickerErrors.set(name, message)
+      }
+    })
+    this.store.run(this.pickerWrites)
   }
 
   /** Pasted text goes into the text field that has focus. */
@@ -349,7 +403,7 @@ export class FormEditor {
         return true
       }
       if (key.name === 'backspace' || key.name === 'delete') {
-        this.store.run(this.session.set(name, null).then((r) => { for (const n of r.cleared) this.editors.get(n)?.set('') }))
+        this.setChoice(name, null)
         return true
       }
       if (isPrintable(key)) {

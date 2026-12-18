@@ -8,6 +8,7 @@ import type { FieldValues, PossibleValue } from './fields.js'
 
 /** Where a field lives: a table's form, or a process step's form. */
 export type FormScope = { table: string } | { process: string }
+type ChoiceScope = FormScope | { source: string }
 
 export interface PossibleValueSearch {
   searchTerm?: string
@@ -21,7 +22,7 @@ export interface PossibleValueSearch {
 }
 
 /** Searches a field's possible values, as the web UI's dropdowns do. */
-export async function searchPossibleValues(baseUrl: string, fetchImpl: typeof fetch, scope: FormScope, fieldName: string, search: PossibleValueSearch): Promise<PossibleValue[]> {
+export async function searchPossibleValues(baseUrl: string, fetchImpl: typeof fetch, scope: ChoiceScope, fieldName: string, search: PossibleValueSearch): Promise<PossibleValue[]> {
   const body: Record<string, unknown> = { searchTerm: search.searchTerm ?? '', useCase: search.useCase ?? 'FORM' }
   if (search.ids?.length) body.ids = search.ids.map(String)
   if (search.labels?.length) body.labels = search.labels
@@ -29,7 +30,9 @@ export async function searchPossibleValues(baseUrl: string, fetchImpl: typeof fe
   if (search.processValues) body.processValues = search.processValues
   const result = 'table' in scope
     ? await callOperation(baseUrl, 'searchTablePossibleValues', { path: { tableName: scope.table, fieldName }, json: body }, fetchImpl)
-    : await callOperation(baseUrl, 'searchProcessPossibleValues', { path: { processName: scope.process, fieldName }, json: body }, fetchImpl)
+    : 'process' in scope
+      ? await callOperation(baseUrl, 'searchProcessPossibleValues', { path: { processName: scope.process, fieldName }, json: body }, fetchImpl)
+      : await callOperation(baseUrl, 'searchPossibleValues', { path: { possibleValueSourceName: scope.source }, json: body }, fetchImpl)
   const options = ((result.data as { options?: Array<{ id: unknown; label?: string }> } | undefined)?.options ?? [])
   const list = options.map((o) => ({ id: o.id, label: String(o.label ?? o.id) }))
   return search.limit ? list.slice(0, search.limit) : list
@@ -39,7 +42,7 @@ export async function searchPossibleValues(baseUrl: string, fetchImpl: typeof fe
  * Resolves what a person typed for a possible-value field to an option: an exact id, else an
  * exact label (case-insensitive), else the only option whose label contains the text.
  */
-export async function resolvePossibleValue(baseUrl: string, fetchImpl: typeof fetch, scope: FormScope, fieldName: string, typed: string, context: Pick<PossibleValueSearch, 'values' | 'processValues'> & { fieldType?: string } = {}): Promise<{ option?: PossibleValue; candidates: PossibleValue[] }> {
+export async function resolvePossibleValue(baseUrl: string, fetchImpl: typeof fetch, scope: ChoiceScope, fieldName: string, typed: string, context: Pick<PossibleValueSearch, 'values' | 'processValues'> & { fieldType?: string } = {}): Promise<{ option?: PossibleValue; candidates: PossibleValue[] }> {
   const { fieldType, ...search } = context
   // an id lookup with text on a numeric field makes the server fail the query, so only try ids that can be ids
   const numeric = fieldType === 'INTEGER' || fieldType === 'LONG' || fieldType === 'DECIMAL'
