@@ -3,11 +3,12 @@
  * Licensed under the Apache License, Version 2.0 (see LICENSE).
  */
 
-import { DashboardSession, dashboardLines, dashboardText, type DashboardAction, type DashboardField } from '@qrun-io/qqq-core'
+import { DashboardSession, dashboardLines, dashboardRecord, dashboardText, type DashboardAction, type DashboardField } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import type { Key } from '../keys'
 import type { AppStore } from '../store'
 import type { Screen } from '../types'
+import { openRecord } from '../nav'
 import { theme } from '../theme'
 import { ChoiceOverlay, PromptOverlay } from '../overlays/basic'
 import { ListModel, Panel, type Row } from './list'
@@ -124,8 +125,15 @@ export class DashboardsScreen implements Screen {
       if (card.controlApplied === false && controls.some(f => f.value))
         rows.push({ text: 'Filter does not apply', fg: theme().dim })
       const detail = card.kind === 'kpi' && card.actions?.find(a => a.id?.startsWith('detail:'))
-      for (const [i, text] of lines.entries()) rows.push({ text,
-        action: detail && i === lines.length - 1 ? () => void this.step(detail.id!) : () => this.store.message(text, 'info', title) })
+      const firstRow = lines.length - (card.rows?.length ?? 0)
+      for (const [i, text] of lines.entries()) {
+        const record = dashboardRecord(card, i - firstRow)
+        if (record) {
+          rows.push({ text: text + '  ›', fg: theme().acc2, action: () => openRecord(this.store, record.tableName, record.primaryKey) })
+        } else {
+          rows.push({ text, action: detail && i === lines.length - 1 ? () => void this.step(detail.id!) : () => this.store.message(text, 'info', title) })
+        }
+      }
       for (const a of this.session.visibleActions(card.actions)) rows.push(this.actionRow(a))
     }
     if (!rows.some(r => r.action)) rows.push({ text: 'Reload', action: () => void this.step('list') })

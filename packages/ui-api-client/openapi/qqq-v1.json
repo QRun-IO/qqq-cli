@@ -275,7 +275,7 @@
       },
       {
         "name": "dashboards",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "description": "My Dashboards",
         "pathPrefix": "/qbit/dashboards",
         "operations": [
@@ -47879,6 +47879,9 @@
           "message": {
             "type": "string"
           },
+          "recordLinks": {
+            "$ref": "#/components/schemas/DashboardsRecordLinksV1"
+          },
           "rows": {
             "items": {
               "items": {
@@ -47952,6 +47955,20 @@
             "type": "string"
           },
           "value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardsRecordLinksV1": {
+        "properties": {
+          "primaryKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tableName": {
             "type": "string"
           }
         },

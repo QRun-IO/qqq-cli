@@ -206,6 +206,10 @@ In `qqq ui` select **My Dashboards** under Work or type `:dashboards`. Enter ope
 action or data row. Choice lists filter as you type. The same workspace provides private copies,
 sharing with users and roles, draft history, preview and publication.
 
+With dashboards 1.1, select a linked row in the TUI or choose **Open record** in the guided CLI.
+Esc in the TUI or Enter in the CLI returns to the same results. For scripts, `detail --record 1` opens
+the first row on the selected page using the server-provided QQQ key. Unlinked rows remain readable.
+
 ```sh
 qqq dashboards create "Dispatch"
 qqq dashboards list --search Dispatch --page 1
@@ -218,6 +222,7 @@ qqq dashboards show "$id" --filter Site=West --filter Service=Express
 qqq dashboards edit "$id" "$widget" --set width=12
 qqq dashboards detail "$id" "$widget" --filter scope=West --filter scope2=Express --page 13
 qqq dashboards detail "$id" "$widget" --filter West --row Ready
+qqq dashboards detail "$id" "$widget" --filter West --page 2 --record 1
 qqq dashboards detail "$id" "$pivot" --row Joliet --column Ready
 qqq dashboards add "$id" layout --set display=note "title=Shift notes" "text=Review open orders first."
 qqq dashboards add "$id" table:orders --set display=progress "title=Shipments" target=1000

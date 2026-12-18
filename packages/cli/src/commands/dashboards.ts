@@ -4,9 +4,10 @@
  */
 
 import type { Command } from 'commander'
-import { DashboardSession, dashboardLines, dashboardText, type DashboardScreen } from '@qrun-io/qqq-core'
+import { DashboardSession, dashboardLines, dashboardRecord, dashboardText, type DashboardScreen } from '@qrun-io/qqq-core'
 import { UiApiError } from '@qrun-io/qqq-ui-api-client'
 import { UsageError, type Context } from '../context.js'
+import { showRecord } from './related.js'
 import { ask } from '../prompt.js'
 
 /** Start at the library even for direct commands. Never manufacture revision state from an id. */
@@ -111,6 +112,19 @@ async function interactive(c: Context, id?: string): Promise<void> {
         } })
       }
     }
+    for (const card of screen.cards ?? []) {
+      const choices = (card.rows ?? []).flatMap((row, index) => {
+        const target = dashboardRecord(card, index)
+        return target ? [{ ...target, label: row.map(dashboardText).join('  |  ') }] : []
+      })
+      if (choices.length) menu.push({ label: dashboardText(card.title) + ' / Open record', async run() {
+        const answer = await ask(choices.map((row, i) => (i + 1) + '. ' + row.label).join('\n') + '\nOpen record (Enter cancels) > ')
+        const target = choices[Number(answer) - 1]
+        if (!target) return
+        await showRecord(c, target.tableName, target.primaryKey, {})
+        await ask('Press Enter to return > ')
+      } })
+    }
     const answer = await ask(['', ...lines(screen), '', ...menu.map((entry, i) => (i + 1) + '. ' + entry.label), 'Choose a number or q to quit > '].join('\n'))
     if (answer.trim().toLowerCase() === 'q') return
     const selection = menu[Number(answer) - 1]
@@ -195,8 +209,9 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
       show(c, await session.step(opts.preview ? 'preview' : 'save', values))
     })
   noun.command('detail <id> <widget>').description('Show matching rows.').option('--page <number>').option('--filter <value>', filterHelp, repeatFilter)
+    .option('--record <number>', 'Open the linked record at this one-based position on the selected page.')
     .option('--row <label>', 'Limit to a displayed row group.').option('--column <label>', 'Limit to a displayed column group.')
-    .action(async (id: string, widget: string, opts: { page?: string; filter?: string[]; row?: string; column?: string }) => {
+    .action(async (id: string, widget: string, opts: { page?: string; filter?: string[]; row?: string; column?: string; record?: string }) => {
       const target = Number(opts.page ?? '1')
       if (!Number.isSafeInteger(target) || target < 1) throw new UsageError('Choose a positive page number.')
       const c = ctx()
@@ -215,6 +230,13 @@ export function registerDashboards(noun: Command, ctx: () => Context): void {
         await session.step('jump', { recordPage: String(target) })
       } else {
         for (let i = 1; i < target; i++) await session.step('records:' + i)
+      }
+      if (opts.record !== undefined) {
+        const index = Number(opts.record) - 1
+        const [card] = session.screen!.cards ?? []
+        const row = card && Number.isSafeInteger(index) && index >= 0 && dashboardRecord(card, index)
+        if (!row) throw new UsageError('Choose a row with a linked record on this page.')
+        return showRecord(c, row.tableName, row.primaryKey, {})
       }
       show(c, session.screen!)
     })

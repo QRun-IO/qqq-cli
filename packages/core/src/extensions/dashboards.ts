@@ -28,6 +28,16 @@ export function dashboardProposalChanges(render: AssistantPendingActionRender, a
   return action.changes
 }
 
+/** Resolve only explicit, row-aligned QQQ destinations. Never use a formatted cell as the key. */
+export function dashboardRecord(card: DashboardCard, index: number) {
+  const { tableName, primaryKeys } = card.recordLinks ?? {}
+  if (card.kind !== 'table' || typeof tableName !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(tableName) ||
+      !Array.isArray(primaryKeys) || primaryKeys.length !== card.rows?.length) return
+  const primaryKey = primaryKeys[index]
+  if (typeof primaryKey !== 'string' || !primaryKey.trim() || primaryKey === '.' || primaryKey === '..' || dashboardText(primaryKey) !== primaryKey) return
+  return { tableName, primaryKey }
+}
+
 export function dashboardLines(card: DashboardCard): string[] {
   const lines = [card.title, card.subtitle, card.message].filter(Boolean).map(dashboardText)
   const rows = card.rows ?? []
