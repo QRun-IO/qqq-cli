@@ -112,32 +112,43 @@ test('a published release, wrong tag or ambiguous draft cannot be modified', () 
    }
 })
 
-test('the complete release requires exactly the five binaries and versioned SBOM from their own jobs', () => {
-   const sum = name => 'a'.repeat(64) + '  ' + name + '\n'
-   const shared = ['qqq-linux-x64', 'qqq-linux-arm64', 'qqq-darwin-x64', 'qqq-cli-1.3.1.cdx.json'].map(sum).join('')
-   const mac = sum('qqq-darwin-arm64')
-   const win = sum('qqq-windows-x64.exe')
-   const parse = (s, m, w) => manifest('1.3.1', s, m, w)
-   assert.equal(parse(shared, mac, win).size, 6)
-   for (const bad of [shared.slice(1), shared + shared, shared.replace('1.3.1', '1.3.0'), shared + sum('../other')]) {
-      assert.throws(() => parse(bad, mac, win))
+const hash = text => createHash('sha256').update(text).digest('hex')
+const tarballs = ['ui-api-client', 'core', 'cli'].map(name => 'qrun-io-qqq-' + name + '-1.3.1.tgz')
+const rollup = 'qqq-cli-1.3.1.cdx.json'
+const names = ['qqq-linux-x64', 'qqq-linux-arm64', rollup, 'qqq-cli-1.3.1-native.cdx.json',
+   ...tarballs.flatMap(file => [file, file + '.cdx.json'])]
+const mac = ['qqq-darwin-arm64', 'qqq-darwin-x64']
+const win = ['qqq-windows-x64.exe']
+const hashes = files => JSON.stringify(Object.fromEntries(files.map(file => [file, hash(file)])))
+
+test('the final manifest binds exactly the build and platform outputs', () => {
+   const shared = names.map(name => hash(name) + '  ' + name + '\n').join('')
+   const parse = (s, m, w) => manifest('1.3.1', s, hash(s), m, w, tarballs)
+   assert.equal(parse(shared, hashes(mac), hashes(win)).size, names.length + 3)
+   for (const bad of [shared.slice(1), shared + shared, shared.replace('1.3.1', '1.3.0'), shared + hash('other') + '  ../other\n']) {
+      assert.throws(() => parse(bad, hashes(mac), hashes(win)))
    }
-   assert.throws(() => parse(shared, win, mac))
-   assert.throws(() => parse(shared, mac, ''))
+   assert.throws(() => parse(shared, hashes(win), hashes(mac)))
+   assert.throws(() => parse(shared, hashes(mac), ''))
+   assert.throws(() => manifest('1.3.1', shared, hash('changed'), hashes(mac), hashes(win), tarballs), /Builder manifest changed/)
 })
 
 test('native jobs and the draft handoff verify every byte before exposing publish outputs', async t => {
    const dir = mkdtempSync(join(tmpdir(), 'qqq-draft-test-'))
    t.after(() => rmSync(dir, { recursive: true, force: true }))
-   mkdirSync(join(dir, 'packages/cli'), { recursive: true })
-   writeFileSync(join(dir, 'packages/cli/package.json'), '{"version":"1.3.1"}')
+   for (const pkg of ['ui-api-client', 'core', 'cli']) {
+      mkdirSync(join(dir, 'packages', pkg), { recursive: true })
+      writeFileSync(join(dir, 'packages', pkg, 'package.json'), JSON.stringify({ name: '@qrun-io/qqq-' + pkg, version: '1.3.1' }))
+   }
+   for (const file of ['docs/packaging/qqq.json', 'docs/packaging/homebrew-tap/Formula/qqq.rb']) {
+      mkdirSync(join(dir, file, '..'), { recursive: true })
+      writeFileSync(join(dir, file), readFileSync(join(import.meta.dirname, '..', file)))
+   }
    mkdirSync(join(dir, 'dist'))
    const base = '/api/v1/repos/QRun-IO/qqq-cli/releases'
    const files = new Map()
    let nextId = 1
    const put = (name, content) => files.set(name, { id: nextId++, content })
-   const hash = text => createHash('sha256').update(text).digest('hex')
-   const names = ['qqq-linux-x64', 'qqq-linux-arm64', 'qqq-darwin-x64', 'qqq-cli-1.3.1.cdx.json']
    for (const name of names) put(name, name)
    const shared = names.map(name => hash(name) + '  ' + name + '\n').join('')
    put('SHA256SUMS', shared)
@@ -170,25 +181,38 @@ test('native jobs and the draft handoff verify every byte before exposing publis
    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
    t.after(() => server.close())
    const origin = 'http://127.0.0.1:' + server.address().port
-   const env = { ...process.env, TEMP: dir, TMPDIR: dir, TMP: dir, TOKEN: 'fixture', HAS_PUBLISHER: 'true',
-      GITHUB_SERVER_URL: origin, GITHUB_REPOSITORY: 'QRun-IO/qqq-cli', GITHUB_REF_NAME: 'v1.3.1',
-      GITHUB_ENV: join(dir, 'env') }
+   const env = { ...process.env, TEMP: dir, TMPDIR: dir, TMP: dir, TOKEN: 'fixture', BUILDER_SHA256: hash(shared),
+      GITHUB_SERVER_URL: origin, GITHUB_REPOSITORY: 'QRun-IO/qqq-cli', GITHUB_REF_NAME: 'v1.3.1' }
    const run = operation => promisify(execFile)(process.execPath,
       [join(import.meta.dirname, 'release-assets.mjs'), operation], { env, cwd: dir, timeout: 15000 })
-   for (const [name, output] of [['qqq-darwin-arm64', 'MACOS_SUMS'], ['qqq-windows-x64.exe', 'WINDOWS_SUMS']]) {
-      env.GITHUB_OUTPUT = join(dir, output)
-      writeFileSync(join(dir, 'dist', name), name)
-      await run(name)
-      env[output] = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().slice('sums='.length)
+   for (const [platform, filesForPlatform] of [['macos', mac], ['windows', win]]) {
+      env.GITHUB_OUTPUT = join(dir, platform)
+      for (const file of filesForPlatform) writeFileSync(join(dir, 'dist', file), file)
+      await run(platform)
+      assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8').trim(), 'hashes=' + hashes(filesForPlatform))
+      const signed = {}
+      for (const file of filesForPlatform) {
+         assert.equal(files.get(file + '.unsigned').content, file)
+         files.delete(file + '.unsigned')
+         put(file, file + '-signed')
+         signed[file] = hash(file + '-signed')
+      }
+      env[platform.toUpperCase() + '_HASHES'] = JSON.stringify(signed)
    }
+   env.GITHUB_OUTPUT = join(dir, 'result')
    put(names[0], 'corrupted')
    await assert.rejects(run('finalize'), /Draft checksum mismatch/)
    assert.equal(files.get('SHA256SUMS').content, shared)
    put(names[0], names[0])
+   put('SHA256SUMS', shared.replace(hash(names[0]), hash('forged')))
+   await assert.rejects(run('finalize'), /Builder manifest changed/)
+   put('SHA256SUMS', shared)
    await run('finalize')
-   const outputs = readFileSync(env.GITHUB_ENV, 'utf8')
-   assert.match(outputs, /^VERSION=1\.3\.1\nRELEASE_ID=42\n/)
-   const sums = readFileSync(outputs.match(/^SUMS_FILE=(.+)$/m)[1], 'utf8')
-   assert.equal(sums, shared + env.MACOS_SUMS + '\n' + env.WINDOWS_SUMS + '\n')
-   assert.equal(files.get('SHA256SUMS').content, sums)
+   const sums = files.get('SHA256SUMS').content
+   assert(!files.has(rollup))
+   assert.equal(files.size, names.length - 1 + mac.length + win.length + 3)
+   for (const [name, { content }] of files) {
+      if (name !== 'SHA256SUMS') assert(sums.includes(hash(content) + '  ' + name + '\n'))
+   }
+   assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8').trim(), 'manifest-sha256=' + hash(sums))
 })

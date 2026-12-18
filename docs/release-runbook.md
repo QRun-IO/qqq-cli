@@ -12,7 +12,7 @@ What ships:
 
 | Artifact | Where | Made by |
 |---|---|---|
-| `qqq` binaries with the terminal UI, 5 targets (linux x64/arm64, darwin x64/arm64, windows x64), plus `SHA256SUMS` | Gitea release `v<version>` of `QRun-IO/qqq-cli` | `release.yaml`: Linux targets and darwin-x64 (cross) in the container, darwin-arm64 on the macOS runner, windows-x64 on the Windows runner |
+| `qqq` binaries with the terminal UI, 5 targets (linux x64/arm64, darwin x64/arm64, windows x64), plus `SHA256SUMS` | Gitea release `v<version>` of `QRun-IO/qqq-cli` | `release.yaml`: Linux targets in the container, both darwin targets on the macOS runner, windows-x64 on the Windows runner |
 | `@qrun-io/qqq-ui-api-client`, `qqq-core`, `qqq-ui-api-conformance`, `qqq-cli` | QRun-IO Gitea npm registry, `https://git.kof22.com/api/packages/QRun-IO/npm/` | `release.yaml` publish job |
 | Homebrew formula `qqq` | `QRun-IO/homebrew-tap`, `Formula/qqq.rb` | pull request from `release.yaml` (final versions), merged by a human |
 | Scoop manifest `qqq` | `QRun-IO/scoop-bucket`, `bucket/qqq.json` | pull request from `release.yaml` (final versions), merged by a human |
@@ -55,63 +55,53 @@ prerelease: npm dist-tag `next` for prerelease packages, a Gitea prerelease, and
 
 ## 3. What CI does
 
-`.gitea/workflows/release.yaml`, in order; any failure stops it:
+1. **checks** reruns the [build and security gates](ci-lanes.md) on the protected version tag.
+2. **linux** builds the Linux binaries and stages the npm tarballs. It validates a
+   separate CycloneDX 1.6 inventory per package and an inventory of the combined
+   npm and Bun graphs. The manifest digest comes from the builder before upload.
+3. **macos** builds both Darwin targets. **windows** builds the Windows executable.
+   Both build jobs stage unsigned files in the private draft and return their
+   hashes. The [native signing workers](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/branch/main/docs/release-native.md)
+   verify those hashes, sign the files, check the results and remove temporary files.
+4. **finalize** verifies the original manifest and the signed native hashes, then
+   generates the Homebrew and Scoop files from the signed digests. It replaces
+   the intermediate npm rollup with the complete set of published inventories.
+   The final SHA256SUMS includes all five binaries, three new tarballs,
+   their inventories and both packaging files.
+5. **attest** signs provenance and SBOMs using the protected service. A separate
+   publisher verifies the receipt, downloads and predicates before uploading
+   unchanged tarballs to the QRun-IO Gitea npm registry. It checks registry
+   downloads before making the draft public. No npm rebuild occurs.
+6. **packaging** offers the verified files to the Homebrew tap and Scoop bucket
+   for a stable version. The job token may lack cross-repository write access.
+   A refused proposal leaves the signed release untouched.
 
-1. **checks** reruns the [build and security gates](ci-lanes.md) on the tag.
-2. **linux** calls the pinned shared `release-node.yaml` with Node 22.23.4 and checksum-verified
-   Bun 1.4.4. It matches the tag to the CLI version, runs `npm ci` and then
-   `node scripts/release.mjs --skip-install --skip-binaries`. This checks generation drift,
-   readiness, tests, cache coverage, 20,000 fuzz iterations, lint, TUI types and package contents.
-   It builds linux-x64, linux-arm64 and darwin-x64, smoke-tests linux-x64 and uploads all three
-   binaries, a CycloneDX npm SBOM and SHA256SUMS to a draft. A retry may update a draft.
-   An already published release stops the workflow.
-3. **macos** (`qqq-macos-arm64`) and **windows** (`qqq-windows-vm6218`), in parallel: pinned Node.js
-   (`SHASUMS256.txt`) and Bun (pinned sha256), `npm ci`, build, test, lint, the native binary
-   (`--host`), the `verify-binary.sh` / `verify-binary.ps1` smoke, and the upload to the draft.
-4. **publish** verifies the five binaries and the SBOM against their producing jobs' hashes
-   while the release is still a draft. It uploads and reads back the completed `SHA256SUMS`,
-   publishes, and rechecks the public manifest and downloads. It publishes changed packages to
-   the Gitea npm registry with `PACKAGES_TOKEN`. `scripts/update-packaging.mjs` fills the formula and manifest.
-   For a final version `scripts/publish-packaging.sh` pushes branch `release/qqq-<version>` to
-   `QRun-IO/homebrew-tap` and `QRun-IO/scoop-bucket` with `PACKAGES_TOKEN` and opens a pull request
-   `qqq <version>` in each; a human checks the sums and merges. When the push or the pull request is refused
-   (or for a prerelease) `qqq.rb` and `qqq.json` are attached to the release instead (step 4); the release
-   never fails over this. Dry run, no writes: `DRY_RUN=1 VERSION=<version> SUMS_FILE=<SHA256SUMS> scripts/publish-packaging.sh`.
+The approved 1.5.0 npm set is qqq-ui-api-client 1.8.4, qqq-core 1.4.0 and
+qqq-cli 1.5.0 in that order. Conformance 1.6.1 is already published.
+Before any later release, reconcile the new versions against the registry,
+the workflow package list, scripts/release-assets.mjs and the protected npm
+policy. Existing versions are immutable. Map the channel files and all native
+binaries to qqq-cli-{version}-native.cdx.json. Map each tarball to its own
+.tgz.cdx.json file.
 
-Watch it under Actions in `QRun-IO/qqq-cli`. The release page is
-`https://git.kof22.com/QRun-IO/qqq-cli/releases/tag/v<version>`.
+Linux musl artifacts are excluded because the glibc build container lacks the
+OpenTUI musl native packages. The npm package provides the CLI on Alpine.
 
-**No musl binaries.** `build-binaries.mjs --musl` is best effort: on the glibc build container Bun does not
-install OpenTUI's musl native packages, so the release carries no `qqq-linux-*-musl`. On Alpine and other
-musl hosts use the npm package (`@qrun-io/qqq-cli`, CLI only) until a musl build lane exists.
+## 4. Homebrew and Scoop fallback
 
-## 4. Homebrew tap and Scoop bucket (when CI could not push)
+For a final version, verify qqq.rb and qqq.json against the signed manifest.
+Propose qqq.rb as Formula/qqq.rb in QRun-IO/homebrew-tap and qqq.json as
+bucket/qqq.json in QRun-IO/scoop-bucket. A maintainer reviews the checksums
+and merges each PR. Never append files to a published release.
 
-`PACKAGES_TOKEN` is the package-scoped publisher token (user `qqq-package-publisher`); unless it is granted
-write on the tap and the bucket, CI attaches the filled files to the release instead. Their `main` branches
-should be protected so CI can only propose. For a final version, download them and open a
-pull request on each:
+## 5. Signing prerequisites
 
-```sh
-curl -fsSLO https://git.kof22.com/QRun-IO/qqq-cli/releases/download/v1.1.0/qqq.rb
-curl -fsSLO https://git.kof22.com/QRun-IO/qqq-cli/releases/download/v1.1.0/qqq.json
-# QRun-IO/homebrew-tap: Formula/qqq.rb   QRun-IO/scoop-bucket: bucket/qqq.json
-```
-
-Compare each sum with the release's `SHA256SUMS`. A wrong sum makes `brew install` and `scoop install`
-fail their checksum; the curl installer and direct downloads are unaffected.
-
-## 5. Signing (not automated)
-
-The binaries are not signed by CI: there is no Apple Developer ID / notary credential or Authenticode
-certificate on the runners. Homebrew and the curl installer do not quarantine, so they work unsigned; a
-browser-downloaded macOS binary needs `xattr -d com.apple.quarantine ./qqq-darwin-arm64`, and Windows
-SmartScreen warns on first run. `scripts/sign-macos.sh` and `scripts/sign-windows.sh` remain for a manual
-signed release (they recompute `dist/SHA256SUMS`); wiring them into the native jobs needs the credentials
-as runner-side secrets (owner decision).
-
-Gitea has no equivalent of GitHub's artifact attestations; `SHA256SUMS` on the release and the signed tag
-are the provenance.
+Follow the [owner deployment and staging procedure](https://git.kof22.com/KofTwentyTwo/ci-workflows/src/commit/a972275a1478d763ce8abd11584b366c85199bf9/docs/release-owner.md).
+The Windows worker needs timestamped Azure Artifact Signing. Both macOS
+executables require Developer ID, accepted notarization and Gatekeeper
+verification. Qualify these on the actual OS workers. Verify the signed
+provenance and inventories using the independently published public key and
+trust root before installing. Never substitute ad-hoc signing.
 
 ## 6. Smoke after publishing
 
@@ -140,10 +130,6 @@ Users who added the tap or the bucket from GitHub re-add them from Gitea
 
 ## When something goes wrong
 
-- **The run fails before the publish job**: nothing is public. Delete the draft release (and the tag, if
-  the version must change), fix, and tag again.
-- **A package is broken**: `npm deprecate @qrun-io/<pkg>@<version> "<reason>"` against the Gitea registry
-  and publish a new version; a version is never republished.
-- **A binary is broken**: delete the release, bump the version and release again; the formula and the
-  manifest carry the sums, so never replace an asset in place.
-- **The tap's or bucket's check fails on the new file**: do not merge; users keep the previous version.
+- Stop publication and record the status of the draft, package versions and jobs before retrying.
+- Treat a partial upload as a release incident. Keep existing versions immutable. Publish the fix under a new version and follow the shared recovery procedure.
+- If a tap or bucket check fails, hold that PR. Users retain the previous version.
