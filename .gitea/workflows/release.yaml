@@ -190,7 +190,7 @@ jobs:
     permissions:
       actions: read
       contents: write
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-native.yaml@0371a8d2e1cd22ffd22d91616065b1d9465b0f55
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-native.yaml@14a49f372a6da0ae13ef95d4c7cf07278b27bc5a
     with:
       manifest-sha256: ${{ needs.linux.outputs.manifest-sha256 }}
       macos-hashes: ${{ needs.macos.outputs.hashes }}
@@ -232,7 +232,7 @@ jobs:
       actions: read
       contents: write
       packages: write
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-attest.yaml@a972275a1478d763ce8abd11584b366c85199bf9
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/release-attest.yaml@14a49f372a6da0ae13ef95d4c7cf07278b27bc5a
     with:
       manifest-sha256: ${{ needs.finalize.outputs.manifest-sha256 }}
       publish: true
