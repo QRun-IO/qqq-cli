@@ -5,6 +5,14 @@ All notable changes to the qqq CLI and its packages. Versions follow [semver](ht
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
+### Added
+
+- Open a linked dashboard row in the standard record view. Select the row in the TUI, choose **Open record** in the guided CLI or pass `--record 1` to `qqq dashboards detail` for the first row on the selected page.
+- The dashboard client supports extension 1.1 and retains 1.0 compatibility. Rows without server-provided destinations remain readable.
+- The CLI uses `@qrun-io/qqq-core` 1.4.0 and `@qrun-io/qqq-ui-api-client` 1.8.4. The UI API version remains 1.8.0.
+
 ## [1.4.0] - 2026-12-17
 
 ### Added

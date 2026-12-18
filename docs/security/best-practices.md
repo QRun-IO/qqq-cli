@@ -6,7 +6,10 @@ major release.
 
 The CLI is an open-source Product with a [public mirror](https://github.com/QRun-IO/qqq-cli)
 and a [canonical Gitea repository](https://git.kof22.com/QRun-IO/qqq-cli).
-Enrollment is outstanding. No badge or approved exception is recorded.
+Enrollment is outstanding. [EX-0018](https://git.kof22.com/KofTwentyTwo/standards/pulls/65)
+proposes relief for enrollment alone. Verify the merged register before relying on
+it. Review the evidence by 2026-12-31. Coverage ends at enrollment or on 2027-01-16
+UTC, whichever comes first. A pending proposal cannot authorize release.
 
 ## Evidence for the [passing criteria](https://www.bestpractices.dev/en/criteria/0)
 
