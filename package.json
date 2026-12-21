@@ -34,7 +34,7 @@
     "@stoplight/prism-cli": "5.16.0",
     "@types/node": "26.6.6",
     "postman-collection": "file:./scripts/prism-openapi-only",
-    "typescript": "6.0.3",
+    "typescript": "7.0.2",
     "yaml": "2.9.1"
   },
   "overrides": {
