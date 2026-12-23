@@ -205,7 +205,7 @@ jobs:
     runs-on: container-build
     timeout-minutes: 30
     container:
-      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
+      image: node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255
       volumes:
         - /var/lib/gitea-job-workspace:${{ github.workspace }}
     env:
@@ -245,7 +245,7 @@ jobs:
     runs-on: container-build
     timeout-minutes: 15
     container:
-      image: node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f
+      image: node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255
       volumes:
         - /var/lib/gitea-job-workspace:${{ github.workspace }}
     steps:
